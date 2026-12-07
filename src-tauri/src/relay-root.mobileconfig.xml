@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>dev.relay.network-workbench.certificate</string>
+  <key>PayloadUUID</key><string>E6AD95C5-937A-462B-AFD4-9BA0BBB03C16</string>
+  <key>PayloadDisplayName</key><string>Hopxy Local Debug Root</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key><string>com.apple.security.root</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadIdentifier</key><string>dev.relay.network-workbench.certificate.root</string>
+      <key>PayloadUUID</key><string>49206229-303C-414C-A4AD-7019530EACA3</string>
+      <key>PayloadDisplayName</key><string>Hopxy Local Debug Root</string>
+      <key>PayloadCertificateFileName</key><string>{filename}</string>
+      <key>PayloadContent</key><data>{certificate}</data>
+    </dict>
+  </array>
+</dict>
+</plist>

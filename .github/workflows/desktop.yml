@@ -1,0 +1,155 @@
+name: Desktop CI and packages
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v[0-9]*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macOS-universal
+            target: universal-apple-darwin
+            bundle: dmg
+            extension: dmg
+          - runner: windows-2022
+            platform: Windows-x64
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            extension: exe
+          - runner: ubuntu-24.04
+            platform: Linux-x64
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+            extension: deb
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install pinned Rust toolchain
+        run: rustc --version
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+
+          const { version } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'))
+          const metadata = JSON.parse(execFileSync('cargo', [
+            'metadata', '--manifest-path', 'src-tauri/Cargo.toml', '--format-version', '1', '--no-deps',
+          ], { encoding: 'utf8' }))
+          const cargoVersion = metadata.packages.find(({ name }) => name === 'relay-desktop')?.version
+          const tag = process.env.RELEASE_TAG
+          if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) ||
+              tag !== `v${version}` || cargoVersion !== version) {
+            console.error(`Expected matching versions, got tag ${tag}, Tauri ${version}, Cargo ${cargoVersion}.`)
+            process.exitCode = 1
+          }
+          NODE
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev build-essential
+      - run: npm ci
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build web frontend
+        if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        run: npm run build
+      - name: Install macOS universal Rust targets
+        if: runner.os == 'macOS' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build desktop installer
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLE: ${{ matrix.bundle }}
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export APPLE_SIGNING_IDENTITY=-
+          fi
+          npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLE" -- --locked
+      - name: Upload desktop installer
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Hopxy-${{ matrix.platform }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
+
+  draft-release:
+    name: Attach packages to release draft
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: Hopxy-*
+          path: release-assets
+          merge-multiple: true
+      - name: Attach all desktop installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          assets=()
+          for extension in dmg exe deb; do
+            matches=(release-assets/*."$extension")
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              echo "::error::Expected one .$extension package for $RELEASE_TAG."
+              exit 1
+            fi
+            assets+=("${matches[0]}")
+          done
+
+          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" != true ]]; then
+              echo "::notice::Release $RELEASE_TAG is published. The new builds are available in Actions artifacts."
+              exit 0
+            fi
+            existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+            missing=()
+            for asset in "${assets[@]}"; do
+              if ! grep -Fqx -- "${asset##*/}" <<< "$existing"; then
+                missing+=("$asset")
+              fi
+            done
+            if ((${#missing[@]})); then
+              gh release upload "$RELEASE_TAG" "${missing[@]}"
+            fi
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --draft --verify-tag --generate-notes --title "Hopxy $RELEASE_TAG"
+          fi

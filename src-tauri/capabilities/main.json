@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "relay-workbench",
+  "description": "Receive network events in the local workbench",
+  "windows": ["main"],
+  "permissions": ["core:app:allow-set-app-theme", "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}
