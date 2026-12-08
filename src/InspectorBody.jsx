@@ -10,18 +10,18 @@ const markupTokens = /<!--[\s\S]*?-->|<![^<>]*>|<\/?[\w:.-]+|\/?>|"(?:[^"\\]|\\.
 
 export function formatsForBody({ mime, json, source, form, protobuf, encoded, complete, media }) {
   const types = []
-  if (json) types.push({ id: 'tree', label: '树视图' })
+  if (json) types.push({ id: 'tree', label: 'Tree' })
   if (json || (source && (mime.endsWith('/json') || mime.endsWith('+json')))) types.push({ id: 'json', label: 'JSON' })
   if (form) types.push({ id: 'form', label: 'Form' })
   if (protobuf) types.push({ id: 'protobuf', label: 'Protobuf' })
-  if (encoded && complete && imageType.test(mime)) types.push({ id: 'image', label: '图片' })
+  if (encoded && complete && imageType.test(mime)) types.push({ id: 'image', label: 'Image' })
   if (source && (mime.endsWith('/xml') || mime.endsWith('+xml'))) types.push({ id: 'xml', label: 'XML' })
-  if (source && mime === 'text/html') types.push({ id: 'html', label: 'HTML 源码' })
-  if (source || encoded) types.push({ id: 'hex', label: '十六进制' })
-  if (source) types.push({ id: 'text', label: '纯文本' })
+  if (source && mime === 'text/html') types.push({ id: 'html', label: 'HTML' })
+  if (source || encoded) types.push({ id: 'hex', label: 'Hex' })
+  if (source) types.push({ id: 'text', label: 'Text' })
 
   const preferred = types.find(({ id }) => id !== 'tree' && id !== 'hex')?.id ?? (encoded ? 'hex' : 'text')
-  if (media) types.push({ id: 'media', label: `${media.label}预览` })
+  if (media) types.push({ id: 'media', label: media.kind === 'audio' ? 'Audio' : 'Video' })
   return { types, preferred }
 }
 

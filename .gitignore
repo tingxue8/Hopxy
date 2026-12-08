@@ -9,6 +9,9 @@
 /work/
 /coverage/
 
+# Agent workspace data
+/.workbuddy-ai/
+
 # Local settings and system files
 .DS_Store
 Thumbs.db

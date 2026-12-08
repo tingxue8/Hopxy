@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { IconButton, Method, Status, Empty, useStored } from './shared.jsx'
 import { captureFormat } from './trafficFilters.js'
+import { formatDuration, parseSize } from './format.js'
 import { captureMatchesPath } from './trafficPaths.js'
 import CaptureMenu, { CaptureBatchMenu, ContextMenu } from './CaptureMenu.jsx'
 import CaptureInspector from './CaptureInspector.jsx'
@@ -32,9 +33,10 @@ function CaptureDetailUrl({ url }) {
 }
 
 export default function Traffic({
-  entries, query, selection, setSelection, scope, setScope, nicknames, onRename, filters, compiled, sideLayout, onOpenSaved, savedCount,
+  entries, query, selection, setSelection, scope, setScope, nicknames, onRename, filters, compiled, layout = 'stacked', onOpenSaved, savedCount,
   onReplay, onRestore, onResetFilters, onSelectRequest, liveAddress, localAddress, columnKeys, headerColumns, previewers, onColumns, onToggleColumn, savingColumns,
   systemProxy, sslHosts = [], onInspectHost, onCaptureAction, onBatchAction, pinnedRequests = [], onOpenPin, onUnpin,
+  pinnedClients = [], onToggleClientPin, onSaveRequest, onPinRequest,
 }) {
   const { protocol, format, statuses } = filters
   const [hostWidth, setHostWidth] = useState(226)
@@ -88,8 +90,7 @@ export default function Traffic({
       const a = sortValue(first)
       const b = sortValue(second)
       if (sortKey === 'size' || sortKey === 'requestSize') {
-        const bytes = (value) => (Number.parseFloat(value) || 0) * (value.endsWith('KB') ? 1024 : 1)
-        return (bytes(a) - bytes(b)) * direction
+        return (parseSize(a) - parseSize(b)) * direction
       }
       return (typeof a === 'number' ? a - b : a.localeCompare(b)) * direction
     })
@@ -98,7 +99,7 @@ export default function Traffic({
   const selected = selectedRows.length === 1 ? selectedRows[0] : null
   const inspectable = selected?.tunnel && onInspectHost ? captureHostname(selected) : ''
   const isInspected = inspectable && sslProxyEnabled(inspectable, sslHosts)
-  const layout = selected ? (sideLayout ? 'side-layout' : 'stacked-layout') : ''
+  const split = selected ? `layout-${layout}${layout.startsWith('split-') ? ' split-layout' : ''}` : ''
   const menuEntry = menuTarget && entries.find((entry) => entry.id === menuTarget.id)
   const menuRows = menuTarget?.ids ? filtered.filter((entry) => menuTarget.ids.has(entry.id)) : []
   const menuSsl = menuEntry && onInspectHost && ['https', 'wss'].includes(menuEntry.scheme)
@@ -257,6 +258,8 @@ export default function Traffic({
   return <div className="traffic-view" style={{ '--host-width': `${hostWidth}px` }}>
     <TrafficSidebar entries={entries} scope={scope} setScope={setScope} onOpenSaved={onOpenSaved} savedCount={savedCount}
       selectedId={selected?.id} pinnedRequests={pinnedRequests} onOpenPin={onOpenPin} localAddress={localAddress}
+      pinnedClients={pinnedClients} onToggleClientPin={onToggleClientPin} liveAddress={liveAddress}
+      onSaveRequest={onSaveRequest} onPinRequest={onPinRequest}
       onUnpin={onUnpin} onSelectRequest={onSelectRequest} nicknames={nicknames} onRename={onRename} />
     <div className="host-resizer" role="separator" aria-label="主机面板宽度" aria-orientation="vertical"
       aria-valuemin={156} aria-valuemax={390} aria-valuenow={hostWidth} tabIndex={0} onPointerDown={startResize}
@@ -272,7 +275,7 @@ export default function Traffic({
       }
     }}>
       <h1 className="sr-only">抓包</h1>
-      <div className={`traffic-split ${layout}`}>
+      <div className={`traffic-split ${split}`}>
         <section className="request-list" aria-label="已捕获请求">
           {selectedRows.length > 1 && <div className="capture-selection-bar" role="group" aria-label="已选请求">
             <span role="status">已选 {selectedRows.length} 条请求</span>
@@ -334,7 +337,7 @@ export default function Traffic({
                     outcome: [entry.outcome ?? '完成', 'outcome-value'],
                     status: [<Status code={entry.status} reason={entry.statusReason} appearance="code" />],
                     at: [entry.at, 'time-value mono'],
-                    total: [`${entry.total} ms`, 'time-value mono'],
+                    total: [formatDuration(entry.total), 'time-value mono'],
                     requestSize: [entry.requestSize || '—', 'size-value mono'],
                     size: [entry.size, 'size-value mono'],
                     application: [entry.application?.name ? <span className="column-application">

@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  Activity, ArrowLeftRight, ArrowRightFromLine, Ban, Braces, Check, CircleAlert, CirclePause, Columns2, Command,
-  FileCode2, FileDown, Gauge, Globe2, Layers3, Monitor, Moon, Network, Palette, Pause, Play, Rows2, Search, ShieldCheck,
-  SlidersHorizontal, SquarePen, Sun, Trash2, X, ZapOff,
+  Activity, ArrowLeftRight, ArrowRightFromLine, Ban, Braces, Check, CircleAlert, CirclePause, Command,
+  FileCode2, FileDown, Gauge, Globe2, Layers3, Monitor, Moon, Network, Palette, PanelBottom, PanelLeft, PanelRight, Pause, Play, Search, ShieldCheck, SwatchBook,
+  SlidersHorizontal, SquarePen, SquareStack, Sun, Trash2, X, ZapOff,
 } from 'lucide-react'
 import Traffic from './Traffic.jsx'
 import TrafficFilters from './TrafficFilters.jsx'
@@ -37,6 +37,28 @@ import {
 } from './mock.js'
 
 const initialTrafficFilters = { protocol: 'All', format: 'All', statuses: [], rules: [], combine: 'all' }
+
+const layoutChoices = [
+  { id: 'focus', icon: SquareStack, label: '专注详情', title: '仅显示详情' },
+  { id: 'split-left', icon: PanelLeft, label: '详情在左', title: '详情在左，列表在右' },
+  { id: 'stacked', icon: PanelBottom, label: '上下分栏', title: '列表在上，详情在下' },
+  { id: 'split-right', icon: PanelRight, label: '详情在右', title: '列表在左，详情在右' },
+]
+
+function initialLayout() {
+  try {
+    const saved = localStorage.getItem('relay-workspace-layout')
+    if (saved !== null) {
+      const value = JSON.parse(saved)
+      if (layoutChoices.some((choice) => choice.id === value)) return value
+    }
+    const legacy = localStorage.getItem('relay-side-layout')
+    if (legacy !== null) return JSON.parse(legacy) ? 'split-right' : 'stacked'
+  } catch {
+    // 存储不可用时回退到默认布局。
+  }
+  return 'stacked'
+}
 
 function appendRequestDrafts(collection, drafts) {
   const key = (method, name) => JSON.stringify([method, name])
@@ -92,7 +114,7 @@ const accentChoices = [
 const defaultAccent = accentChoices[0][0]
 const isAccent = (color) => /^#[0-9a-f]{6}$/i.test(color)
 const themeChoices = [
-  ['system', '跟随系统', Monitor], ['light', '浅色', Sun], ['dark', '深色', Moon],
+  ['system', '跟随系统', Monitor], ['light', '浅色', Sun], ['dark', '深色', Moon], ['graphite', '石墨灰', SwatchBook],
 ]
 
 function AppearanceDialog({ theme, onThemeChange, accent, onAccentChange, onClose }) {
@@ -167,7 +189,8 @@ export default function App() {
   const [demoProxy, setDemoProxy] = useStored('demo-proxy-settings', initialBinding)
   const [proxyBusy, setProxyBusy] = useState(false)
   const [system, setSystem] = useState(false)
-  const [sideLayout, setSideLayout] = useStored('side-layout', false)
+  const [layout, setLayout] = useState(initialLayout)
+  useEffect(() => { saveStored('workspace-layout', layout) }, [layout])
   const [savedTheme, setTheme] = useStored('workspace-theme', 'system')
   const theme = themeChoices.some(([value]) => value === savedTheme) ? savedTheme : 'system'
   const [savedAccent, setAccent] = useStored('workspace-accent', defaultAccent)
@@ -188,6 +211,7 @@ export default function App() {
   const [collections, setCollections] = useStored('collections', isDesktop ? [] : initialCollections)
   const [importSource, setImportSource] = useState(null)
   const [pinnedRequests, setPinnedRequests] = useStored('pinned-requests', [])
+  const [pinnedClients, setPinnedClients] = useStored('pinned-clients', [])
   const [noteEntry, setNoteEntry] = useState(null)
   const [suggestedPattern, setSuggestedPattern] = useState('')
   const [localMappingCapture, setLocalMappingCapture] = useState(null)
@@ -245,7 +269,7 @@ export default function App() {
   useEffect(() => {
     if (!isDesktop || nativeTheme.current === theme) return
     nativeTheme.current = theme
-    desktop.setTheme(theme === 'system' ? null : theme).catch((error) => setNotice(errorMessage(error)))
+    desktop.setTheme(theme === 'system' ? null : theme === 'graphite' ? 'dark' : theme).catch((error) => setNotice(errorMessage(error)))
   }, [theme])
 
   useEffect(() => {
@@ -354,6 +378,12 @@ export default function App() {
       else delete next[client]
       return next
     })
+  }
+
+  function toggleClientPin(client) {
+    const pinned = pinnedClients.includes(client)
+    setPinnedClients((list) => pinned ? list.filter((item) => item !== client) : [...list, client])
+    setNotice(pinned ? '已取消固定设备' : '已固定设备')
   }
 
   async function clearTraffic() {
@@ -760,16 +790,16 @@ export default function App() {
           data-tauri-drag-region="false" disabled={proxyBusy} onClick={toggleProxy} />
         <IconButton icon={SquarePen} label="新建请求" onClick={() => newTab()} />
         <IconButton icon={Trash2} label="清空流量" disabled={!entries.length} onClick={clearTraffic} />
-        <nav className="workspace-nav" aria-label="工作区视图" data-tauri-drag-region="false">
-          {navigation.map(({ id, label, icon }) => <IconButton key={id} icon={icon} label={label} size={16}
-            data-tauri-drag-region="false" aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)} />)}
-        </nav>
       </div>
       <ProxyStatus info={displayProxyInfo} active={proxy} feedback={notice?.placement === 'proxy' ? notice.message : ''} onSave={saveProxySettings}
         onOpen={() => { if (isDesktop && !proxyBusy) desktop.info().then(updateProxyInfo).catch(() => {}) }}
         systemBusy={proxyBusy} onSystemProxy={changeSystemProxy}
         onAdvanced={() => setDesktopDialog('tool-proxy')} />
       <div className="toolbar-end">
+        <nav className="workspace-nav" aria-label="工作区视图" data-tauri-drag-region="false">
+          {navigation.map(({ id, label, icon }) => <IconButton key={id} icon={icon} label={label} size={16}
+            data-tauri-drag-region="false" aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)} />)}
+        </nav>
         {!isDesktop && <div className="system-control"><Network size={14} aria-hidden="true" /><Switch value={system} label="系统代理" onChange={setSystem} disabled={!proxy} /></div>}
         {isDesktop && tools.toolbar.length > 0 && <div className="tool-shortcuts" aria-label="已选工具快捷按钮">
           {tools.toolbar.map((kind) => {
@@ -780,8 +810,10 @@ export default function App() {
             return <IconButton key={kind} icon={icon} label={label} aria-pressed={active} onClick={() => toggleTool(kind)} />
           })}
         </div>}
-        <IconButton icon={sideLayout ? Columns2 : Rows2} label="切换分栏" className="layout-toggle"
-          aria-pressed={sideLayout} title={sideLayout ? '切换为上下分栏' : '切换为左右分栏'} onClick={() => setSideLayout(!sideLayout)} />
+        <div className="layout-switcher" role="group" aria-label="工作区布局">
+          {layoutChoices.map(({ id, icon, label, title }) => <IconButton key={id} icon={icon} label={label} className="layout-toggle"
+            aria-pressed={layout === id} title={title} onClick={() => setLayout(id)} />)}
+        </div>
         {!isDesktop && <DemoToolsMenu onOpen={() => setModal(true)} />}
       </div>
     </header>
@@ -793,11 +825,13 @@ export default function App() {
       {view === 'traffic' && <Traffic entries={entries} query={query} selection={selection} setSelection={setSelection}
         scope={trafficScope} setScope={setTrafficScope} onOpenSaved={() => setView('api')} savedCount={collections.length}
         nicknames={clientNicknames} onRename={renameClient}
-        filters={trafficFilters} compiled={compiledFilters} sideLayout={sideLayout}
+        filters={trafficFilters} compiled={compiledFilters} layout={layout}
         onReplay={(entry) => captureAction('edit-replay', entry)} onRestore={isDesktop ? undefined : () => { resetFilters(); setEntries(buildSamples()); selectRequest(null) }} onResetFilters={resetFilters}
         liveAddress={isDesktop && displayProxyInfo.address} localAddress={isDesktop && displayProxyInfo.ip}
         systemProxy={displayProxyInfo.systemProxy} sslHosts={tools.httpsHosts} onInspectHost={isDesktop ? inspectHost : undefined}
         onCaptureAction={captureAction} onBatchAction={batchCaptureAction} pinnedRequests={pinnedRequests} onOpenPin={(pin) => newTab(pin.draft)}
+        pinnedClients={pinnedClients} onToggleClientPin={toggleClientPin}
+        onSaveRequest={(entry) => captureAction('save', entry)} onPinRequest={(entry) => captureAction('pin', entry)}
         onUnpin={(key) => setPinnedRequests((items) => items.filter((item) => item.key !== key))}
         columnKeys={tools.columns} headerColumns={tools.headerColumns} previewers={tools.previewers}
         onColumns={() => setDesktopDialog('tool-columns')} onToggleColumn={changeTrafficColumn} savingColumns={savingColumns}

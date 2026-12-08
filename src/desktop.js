@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { setTheme } from '@tauri-apps/api/app'
+import { formatBytes } from './format.js'
 
 export const isDesktop = isTauri()
 
@@ -47,7 +48,6 @@ export function errorMessage(error) {
 
 function normalizeCapture(capture) {
   const bodyMs = Math.max(0, capture.total - capture.headerMs)
-  const formatBytes = (bytes) => bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
   return {
     ...capture,
     timestamp: capture.at,
@@ -62,8 +62,8 @@ function normalizeCapture(capture) {
       hourCycle: 'h23',
     }).format(new Date(capture.at)),
     timing: [
-      { name: '等待响应头', short: '响应头', ms: capture.headerMs, color: 'var(--timing-wait)' },
-      { name: '接收响应正文', short: '正文', ms: bodyMs, color: 'var(--timing-download)' },
+      { name: 'Waiting for headers', short: 'Headers', ms: capture.headerMs, color: 'var(--timing-wait)' },
+      { name: 'Receiving body', short: 'Body', ms: bodyMs, color: 'var(--timing-download)' },
     ],
     frames: [],
   }

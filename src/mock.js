@@ -1,3 +1,5 @@
+import { formatBytes } from './format.js'
+
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 export const protocols = ['All', 'HTTP', 'HTTPS', 'WebSocket']
 
@@ -25,7 +27,7 @@ export const statusText = {
 
 export function encodeSize(body) {
   const bytes = new TextEncoder().encode(typeof body === 'string' ? body : JSON.stringify(body ?? '')).length
-  return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
+  return formatBytes(bytes)
 }
 
 export function makeTiming(total, scheme, protocol) {
@@ -35,11 +37,11 @@ export function makeTiming(total, scheme, protocol) {
   const download = Math.max(1, Math.round(total * 0.09))
   const wait = total - dns - tcp - tls - download
   return [
-    { name: 'DNS 解析', short: 'DNS', ms: dns, color: 'var(--timing-dns)' },
-    { name: 'TCP 连接', short: 'TCP', ms: tcp, color: 'var(--timing-tcp)' },
-    { name: 'TLS 握手', short: 'TLS', ms: tls, color: 'var(--timing-tls)' },
-    { name: '等待首字节', short: 'TTFB', ms: wait, color: 'var(--timing-wait)' },
-    { name: protocol === 'WebSocket' ? '协议升级' : '下载正文', short: '下载', ms: download, color: 'var(--timing-download)' },
+    { name: 'DNS Lookup', short: 'DNS', ms: dns, color: 'var(--timing-dns)' },
+    { name: 'TCP Connect', short: 'TCP', ms: tcp, color: 'var(--timing-tcp)' },
+    { name: 'TLS Handshake', short: 'TLS', ms: tls, color: 'var(--timing-tls)' },
+    { name: 'Waiting (TTFB)', short: 'TTFB', ms: wait, color: 'var(--timing-wait)' },
+    { name: protocol === 'WebSocket' ? 'Upgrade' : 'Download', short: 'Download', ms: download, color: 'var(--timing-download)' },
   ]
 }
 
@@ -52,6 +54,8 @@ const samples = [
   { host: 'realtime.northstar.dev', path: '/socket?channel=workspace', scheme: 'wss', method: 'GET', status: 101, total: 48, at: '14:32:09.328', size: '0 B', body: '' },
   { host: apiHost, path: '/v1/invitations/inv_91a', method: 'DELETE', status: 404, total: 102, at: '14:32:10.017', size: '182 B', body: { error: { code: 'invitation_not_found', message: 'This invitation has expired or was removed.' } } },
   { host: 'localhost:3000', path: '/health', scheme: 'http', method: 'GET', status: 500, total: 64, at: '14:32:10.643', size: '326 B', body: { status: 'degraded', checks: { database: 'unavailable', cache: 'ready' } } },
+  { host: 'cdn.northstar.dev', path: '/assets/workspace-hero@2x.png', method: 'GET', status: 200, total: 1320, at: '14:32:11.204', size: '2.41 MB', mime: 'image/png', body: '' },
+  { host: apiHost, path: '/v1/reports/export?format=csv', method: 'POST', status: 200, total: 2480, at: '14:32:11.918', size: '412 B', requestBody: { format: 'csv', range: 'last-30-days' }, body: { data: { jobId: 'job_7c31', status: 'queued' } } },
 ]
 
 const textBody = (body) => body === undefined ? '' : JSON.stringify(body, null, 2)

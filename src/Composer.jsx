@@ -8,13 +8,14 @@ import { InspectorJson, parseInspectorJson, useStoredInspectorJson } from './Ins
 import { CapturedMedia, PreviewMediaButton, responseMedia } from './CapturedMedia.jsx'
 import { BodyPageBar, storedCaptureText, useStoredCaptureBody } from './StoredCaptureBody.jsx'
 import { environmentLabel, methods, newId } from './mock.js'
+import { formatDuration } from './format.js'
 import MenuSelect from './MenuSelect.jsx'
 import { isCurl } from './requestImport.js'
 
 const editorTabs = ['Params', 'Headers', 'Body', 'Auth', 'Pre-script']
-const jsonBodyViews = [{ id: 'json', label: 'JSON' }, { id: 'tree', label: '树视图' }]
-const requestBodyViews = [{ id: 'json', label: 'JSON 编辑' }, jsonBodyViews[1]]
-const responseBodyViews = [...jsonBodyViews, { id: 'text', label: '纯文本' }]
+const jsonBodyViews = [{ id: 'json', label: 'JSON' }, { id: 'tree', label: 'Tree' }]
+const requestBodyViews = [{ id: 'json', label: 'JSON Edit' }, jsonBodyViews[1]]
+const responseBodyViews = [...jsonBodyViews, { id: 'text', label: 'Text' }]
 const jsonMime = /^[\w.-]+\/(?:json|[\w.-]+\+json)(?:\s*;|$)/i
 
 export function makeTab(from = {}) {
@@ -61,8 +62,13 @@ function VariableUrl({ value, onChange, onQuickImport, variables }) {
   </div>
 }
 
-function ComposerResponseJson({ capture, data, format }) {
-  const loaded = useStoredInspectorJson(capture, 'response', !data)
+function ComposerResponseJson({ capture, data, format, paged }) {
+  const [loadFull, setLoadFull] = useState(false)
+  useEffect(() => setLoadFull(false), [capture?.id])
+  const loaded = useStoredInspectorJson(capture, 'response', Boolean(loadFull && paged))
+  if (paged && !data && !loadFull) return <div className="body-note">
+    <button type="button" className="plain-button json-more" onClick={() => setLoadFull(true)}>解析完整 JSON 结构</button>
+  </div>
   if (!data && !loaded) return <p className="body-note" role="status">正在读取完整 JSON…</p>
   const json = data ?? loaded?.data
   if (!json) return <p className="body-note" role="alert">{loaded?.error || '响应正文无法解析为 JSON。'}</p>
@@ -155,7 +161,7 @@ export default function Composer({
       </form>
       <div className="api-panels">
         <section className="api-panel" aria-label="请求编辑器" data-pane-select-all={tab.editorTab === 'Body' && requestTree ? '' : undefined}>
-          <div className="inspector-pane-title"><Code2 size={15} /><strong>请求</strong></div>
+          <div className="inspector-pane-title"><Code2 size={15} /><strong>Request</strong></div>
           <div className="inspector-pane-tabs"><Tabs items={editorTabs} value={tab.editorTab} label="请求配置" onChange={(editorTab) => edit({ editorTab })} /></div>
           <div className="api-panel-scroll">
             {tab.editorTab === 'Params' && <KeyValueEditor rows={tab.params} label="查询参数" onChange={(params) => edit({ params })} />}
@@ -195,13 +201,13 @@ export default function Composer({
         </section>
         <section className="api-panel response-panel" aria-label={live ? '响应' : '模拟响应'} aria-busy={tab.sending} data-pane-select-all>
           <div className="inspector-pane-title">
-            <Radio size={15} /><strong>响应</strong>
+            <Radio size={15} /><strong>Response</strong>
             {tab.response && <div className="response-summary">
-              <Status code={tab.response.status} reason={tab.response.statusReason} label /><span className="mono">{tab.response.total} ms</span><span className="mono">{tab.response.size}</span>
+              <Status code={tab.response.status} reason={tab.response.statusReason} label /><span className="mono">{formatDuration(tab.response.total)}</span><span className="mono">{tab.response.size}</span>
             </div>}
           </div>
           <div className="inspector-pane-tabs">
-            <Tabs items={['Body', 'Headers', 'Timing']} value={tab.responseTab} label="接口响应详情" labels={{ Headers: '响应头' }} onChange={(responseTab) => edit({ responseTab })} />
+            <Tabs items={['Body', 'Headers', 'Timing']} value={tab.responseTab} label="接口响应详情" onChange={(responseTab) => edit({ responseTab })} />
             {tab.response && tab.responseTab !== 'Timing' && <div className="pane-actions">
               {tab.responseTab === 'Body' && canViewJson && <MenuSelect label="响应正文显示格式" value={responseFormat} choices={responseBodyViews}
                 className="composer-body-select" align="end" onChange={(responseBodyView) => edit({ responseBodyView })} />}
@@ -211,7 +217,7 @@ export default function Composer({
             </div>}
           </div>
           {tab.response && !tab.sending && <div className="response-metrics mono">
-            {tab.response.timing.slice(0, 4).map((phase) => <span key={phase.short}><i style={{ background: phase.color }} />{phase.short} <strong>{phase.ms} ms</strong></span>)}
+            {tab.response.timing.slice(0, 4).map((phase) => <span key={phase.short}><i style={{ background: phase.color }} />{phase.short} <strong>{formatDuration(phase.ms)}</strong></span>)}
             {tab.response.rewritten && <span className="rewritten-label">已重写</span>}
           </div>}
           <div className="api-panel-scroll" tabIndex={0}>
@@ -223,7 +229,7 @@ export default function Composer({
                   : tab.responseTab === 'Timing' ? <Timing timing={tab.response.timing} total={tab.response.total} />
                     : mediaPreview ? <CapturedMedia key={tab.response.id} capture={tab.response} media={media}
                       onClose={() => setPreviewedResponse(null)} />
-                    : responseFormat !== 'text' ? <ComposerResponseJson key={tab.response.id} capture={tab.response} data={responseJson} format={responseFormat} />
+                    : responseFormat !== 'text' ? <ComposerResponseJson key={tab.response.id} capture={tab.response} data={responseJson} format={responseFormat} paged={paged} />
                     : bodyView.stored ? <>
                       <BodyPageBar view={bodyView} />
                       {responsePage?.note && <p className="body-note">{responsePage.note}</p>}

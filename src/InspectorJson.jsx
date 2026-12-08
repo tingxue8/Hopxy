@@ -3,9 +3,16 @@ import { ChevronDown, ChevronRight, Clock3 } from 'lucide-react'
 import { localTimestampText, timestampMilliseconds } from './localTimestamp.js'
 import { TimestampMenu } from './TimestampMenu.jsx'
 import { storedCaptureText } from './StoredCaptureBody.jsx'
+import { VirtualRows } from './VirtualRows.jsx'
 
 const tokens = /"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:]/g
 const maxDepth = 96
+
+export function looksLikeJson(source, mime = '') {
+  if (!source) return false
+  if (/json/i.test(mime)) return true
+  return /^\s*[\[{]/.test(source)
+}
 
 export function parseInspectorJson(source) {
   if (!source) return null
@@ -89,6 +96,12 @@ function FoldButton({ expanded, name, onClick }) {
   </button>
 }
 
+function treeLineWidth(node, depth) {
+  let widest = depth * 15 + String(node.text ?? '').length
+  for (const entry of node.children ?? []) widest = Math.max(widest, treeLineWidth(entry.node, depth + 1))
+  return widest
+}
+
 export function InspectorJson({ data, tree = false, initiallyCollapsed = tree }) {
   const lines = useMemo(() => tree ? [] : codeRows(data), [data, tree])
   const [overrides, setOverrides] = useState({})
@@ -96,27 +109,33 @@ export function InspectorJson({ data, tree = false, initiallyCollapsed = tree })
   const [timestamp, setTimestamp] = useState(null)
   const showOpen = (node, depth) => overrides[node.id] ?? (!initiallyCollapsed || depth === 0)
   const flip = (node, depth) => setOverrides((previous) => ({ ...previous, [node.id]: !showOpen(node, depth) }))
-  const visible = []
-
-  if (tree) {
-    function add(node, label, depth) {
-      visible.push({ node, label, depth })
-      if (node.children?.length && showOpen(node, depth)) {
-        for (const [index, entry] of node.children.entries()) {
-          add(entry.node, entry.name ?? '[' + index + ']', depth + 1)
+  const visible = useMemo(() => {
+    const rows = []
+    if (tree) {
+      function add(node, label, depth) {
+        rows.push({ node, label, depth })
+        if (node.children?.length && showOpen(node, depth)) {
+          for (const [index, entry] of node.children.entries()) {
+            add(entry.node, entry.name ?? '[' + index + ']', depth + 1)
+          }
         }
       }
+      add(data, '根节点', 0)
+    } else {
+      let index = 0
+      while (index < lines.length) {
+        const line = lines[index]
+        const collapsed = line.end !== undefined && !showOpen(line.node, line.depth)
+        rows.push({ ...line, lineNumber: index + 1, collapsed })
+        index = collapsed ? line.end + 1 : index + 1
+      }
     }
-    add(data, '根节点', 0)
-  } else {
-    let index = 0
-    while (index < lines.length) {
-      const line = lines[index]
-      const collapsed = line.end !== undefined && !showOpen(line.node, line.depth)
-      visible.push({ ...line, lineNumber: index + 1, collapsed })
-      index = collapsed ? line.end + 1 : index + 1
-    }
-  }
+    return rows
+  }, [data, lines, tree, overrides, initiallyCollapsed])
+
+  const widest = useMemo(() => tree ? treeLineWidth(data, 0) : lines.reduce((max, line) =>
+    Math.max(max, line.depth * 2 + (line.name?.length ?? 0) + (line.text?.length ?? 0) + 4), 0), [data, lines, tree])
+  const minWidth = `calc(${Math.min(widest + 12, 12000)}ch + 90px)`
 
   function renderValue(node, text, suffix, depth) {
     const value = <span className={`json-${node?.kind ?? 'bracket'}`} data-depth={depth}>{text}</span>
@@ -154,9 +173,10 @@ export function InspectorJson({ data, tree = false, initiallyCollapsed = tree })
       if (restoreFocus) timestamp.target.trigger.focus({ preventScroll: true })
     }} />
 
-  if (tree) return <div className="inspector-json inspector-json-tree mono">
-    <div role="group" aria-label="JSON 树视图" data-selection-scope>
-      {visible.map(({ node, label, depth }) => {
+  if (tree) return <div className="inspector-json inspector-json-tree mono" style={{ minWidth }}>
+    <VirtualRows count={visible.length} rowHeight={17} role="group" aria-label="JSON 树视图" data-selection-scope>
+      {(index) => {
+        const { node, label, depth } = visible[index]
         const name = label.startsWith('"') ? JSON.parse(label) : label
         const count = node.children?.length
         const summary = count == null ? '' : `${node.kind === 'object' ? 'Object' : 'Array'}(${count} ${count === 1 ? 'item' : 'items'})`
@@ -169,14 +189,15 @@ export function InspectorJson({ data, tree = false, initiallyCollapsed = tree })
             {summary ? <span className="json-tree-summary">{summary}</span> : renderValue(node, node.text)}
           </code>
         </div>
-      })}
-    </div>
+      }}
+    </VirtualRows>
     {timestampMenu}
   </div>
 
-  return <div className="inspector-json mono inspector-json-code">
-    <div data-selection-scope>
-      {visible.map(({ node, name, text, depth, lineNumber, end, suffix, foldSuffix, collapsed }) => {
+  return <div className="inspector-json mono inspector-json-code" style={{ minWidth }}>
+    <VirtualRows count={visible.length} rowHeight={17} data-selection-scope>
+      {(index) => {
+        const { node, name, text, depth, lineNumber, end, suffix, foldSuffix, collapsed } = visible[index]
         const roleName = name?.startsWith('"') ? JSON.parse(name) : name || '根节点'
         return <div className="inspector-json-row" key={lineNumber} style={{ '--json-indent': depth }}>
           <span className="json-source-line" data-line-number={lineNumber} aria-hidden="true" />
@@ -191,8 +212,8 @@ export function InspectorJson({ data, tree = false, initiallyCollapsed = tree })
               : suffix, depth % 3)}
           </code>
         </div>
-      })}
-    </div>
+      }}
+    </VirtualRows>
     {timestampMenu}
   </div>
 }

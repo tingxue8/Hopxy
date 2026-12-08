@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Braces, Check, Clock3, Copy, FileCode2, List, Plus, Trash2 } from 'lucide-react'
 import { newId, statusText } from './mock.js'
+import { formatDuration } from './format.js'
+import { VirtualRows } from './VirtualRows.jsx'
 import { copyCaptureText } from './captureActions.js'
 
 export function saveStored(key, value) {
@@ -35,7 +37,7 @@ export function Switch({ value, onChange, label, disabled }) {
     disabled={disabled} className="switch" onClick={() => onChange(!value)}><span /></button>
 }
 
-const tabLabels = { All: '全部', Headers: '请求头', Body: '正文', Frames: '消息帧', Timing: '耗时', Params: '参数', Auth: '认证', 'Pre-script': '前置脚本' }
+const tabLabels = { All: '全部', Headers: 'Headers', Body: 'Body', Frames: 'Frames', Timing: 'Timing', Params: 'Params', Auth: 'Auth', 'Pre-script': 'Pre-script' }
 
 export function Tabs({ items, value, onChange, label, className = '', labels, panelId }) {
   return (
@@ -88,10 +90,25 @@ export function Empty({ icon: Icon = FileCode2, title, children }) {
 }
 
 export function HeaderTable({ rows }) {
-  if (!rows.length) return <Empty title="没有标头" icon={List} />
-  return <table className="headers-table mono" data-selection-scope><tbody>
-    {rows.map(([name, value], index) => <tr key={`${name}-${index}`}><th scope="row">{name}</th><td>{value}</td></tr>)}
-  </tbody></table>
+  return <DataTable rows={rows} columns="minmax(0, 35%) minmax(0, 1fr)" empty={<Empty title="没有标头" icon={List} />} />
+}
+
+// A grid instead of a table: WebKit paints a fully selected table cell as one solid block,
+// which looks like whole rows are selected. Grid rows only paint the text itself.
+export function DataTable({ headers, rows, empty = null, columns = 'minmax(0, 33%) minmax(0, 1fr)', className = '' }) {
+  if (!rows.length) return empty
+  const width = headers?.length ?? rows[0]?.length ?? 2
+  return <div className={`data-table mono${className ? ' ' + className : ''}`} role="table" data-selection-scope
+    style={{ '--data-columns': columns }}>
+    {headers && <div className="data-row data-head" role="row">
+      {headers.map((header) => <span className="data-cell" role="columnheader" key={header}>{header}</span>)}
+    </div>}
+    {rows.map((row, index) => <div className="data-row" role="row" key={index}>
+      {row.slice(0, width).map((value, column) => <span key={column} data-cell=""
+        className={column === 0 ? 'data-cell data-key' : 'data-cell'}
+        role={column === 0 ? 'rowheader' : 'cell'}>{value}</span>)}
+    </div>)}
+  </div>
 }
 
 const jsonTokens = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi
@@ -111,10 +128,24 @@ function HighlightedLine({ line }) {
 
 export function CodeView({ value, raw = false, renderLine }) {
   if (!value) return <Empty icon={Braces} title="没有正文" />
+  const lines = useMemo(() => value.split('\n'), [value])
+  // 原始正文（Raw / Text）允许长行自动折行，保证压缩成一行的响应也能看全。
+  // 这种场景每行通常就是一个 DOM 节点，浏览器负责折行，不需要虚拟滚动。
+  if (raw) return <div className="code-view code-view-wrap mono" data-selection-scope data-timestamp-text>
+    {lines.map((line, index) => <div className="code-line" key={index}>
+      <span className="line-number" data-line-number={index + 1} aria-hidden="true" />
+      <code>{line}{line ? null : ' '}</code>
+    </div>)}
+  </div>
   const isJson = /^\s*[\[{]/.test(value)
-  return <div className="code-view mono" data-selection-scope data-timestamp-text>{value.split('\n').map((line, index) =>
-    <div className="code-line" key={index}><span className="line-number" data-line-number={index + 1} aria-hidden="true" /><code>{renderLine ? renderLine(line) : !raw && isJson ? <HighlightedLine line={line} /> : line}{line ? null : ' '}</code></div>
-  )}</div>
+  const longest = useMemo(() => lines.reduce((max, line) => Math.max(max, line.length), 0), [lines])
+  return <VirtualRows count={lines.length} rowHeight={19} className="code-view mono" minWidth={`calc(${longest + 4}ch + 52px)`}
+    data-selection-scope data-timestamp-text>
+    {(index) => <div className="code-line" key={index}>
+      <span className="line-number" data-line-number={index + 1} aria-hidden="true" />
+      <code>{renderLine ? renderLine(lines[index]) : isJson ? <HighlightedLine line={lines[index]} /> : lines[index]}{lines[index] ? null : ' '}</code>
+    </div>}
+  </VirtualRows>
 }
 
 export function CopyButton({ value }) {
@@ -137,12 +168,12 @@ export function CopyButton({ value }) {
 
 export function Timing({ timing, total }) {
   return <div className="timing" data-selection-scope>
-    <div className="timing-intro"><Clock3 size={15} /><strong>总耗时</strong><span className="mono">{total} ms</span></div>
+    <div className="timing-intro"><Clock3 size={15} /><strong>Total</strong><span className="mono">{formatDuration(total)}</span></div>
     <div className="timing-track" aria-hidden="true">
       {timing.map((phase) => phase.ms > 0 && <i key={phase.short} style={{ width: `${100 * phase.ms / total}%`, background: phase.color }} />)}
     </div>
     <div className="timing-labels">
-      {timing.map((phase) => <div key={phase.short}><i style={{ background: phase.color }} /><span>{phase.name}</span><span className="mono">{phase.ms} ms</span></div>)}
+      {timing.map((phase) => <div key={phase.short}><i style={{ background: phase.color }} /><span>{phase.name}</span><span className="mono">{formatDuration(phase.ms)}</span></div>)}
     </div>
   </div>
 }

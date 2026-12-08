@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react'
-import { AppWindow, Archive, ChevronDown, ChevronRight, Ellipsis, FileCode2, Folder, Globe2, Monitor, Pencil, Pin, PinOff, Smartphone } from 'lucide-react'
+import {
+  AppWindow, Archive, ChevronDown, ChevronRight, Ellipsis, FileCode2, Folder, Globe2, Monitor, Pencil, Pin, PinOff, Smartphone,
+} from 'lucide-react'
 import { ContextMenu } from './CaptureMenu.jsx'
-import { captureKey } from './captureActions.js'
+import { canReplayCapture, captureKey } from './captureActions.js'
 import { IconButton } from './shared.jsx'
 import { ToolDialog } from './ToolSettings.jsx'
 import { groupCapturePaths } from './trafficPaths.js'
@@ -44,7 +46,7 @@ const hostKey = ({ client, application, host }) => JSON.stringify(['host', clien
 const pathKey = (hostScope, path) => groupKey('path', [hostKey(hostScope), path])
 const isLocalClient = (client, address) => client === address || client === '本机' || client === '::1' || client.startsWith('127.')
 
-function TreeRow({ label, title = label, icon: Icon, iconSource, count, open, onToggle, active, onSelect, onKeyDown, onContextMenu, trailing, detail }) {
+function TreeRow({ label, title = label, icon: Icon, iconSource, count, open, onToggle, active, onSelect, onKeyDown, onContextMenu, trailing, detail, pinned }) {
   const Disclosure = open ? ChevronDown : ChevronRight
   return <div className={`sidebar-tree-row${active ? ' sidebar-tree-active' : ''}`} onContextMenu={onContextMenu}>
     {onToggle ? <button type="button" className="tree-toggle" aria-label={`${open ? '收起' : '展开'} ${label}`}
@@ -56,6 +58,7 @@ function TreeRow({ label, title = label, icon: Icon, iconSource, count, open, on
         : <Icon className="sidebar-tree-icon" size={14} aria-hidden="true" />}
       <span className="sidebar-tree-text">
         <span className="sidebar-tree-name">{label}</span>
+        {pinned && <Pin className="sidebar-tree-pin" size={10} aria-hidden="true" />}
         {detail && <small className="sidebar-tree-detail mono">{detail}</small>}
       </span>
       {count != null && <span className="sidebar-tree-count">{count}</span>}
@@ -65,11 +68,12 @@ function TreeRow({ label, title = label, icon: Icon, iconSource, count, open, on
 }
 
 export default function TrafficSidebar({
-  entries, scope, setScope, selectedId, pinnedRequests, onOpenPin, onUnpin, onOpenSaved, savedCount,
-  onSelectRequest, nicknames, onRename, localAddress,
+  entries, scope, setScope, selectedId, pinnedRequests, pinnedClients = [], onOpenPin, onUnpin, onToggleClientPin,
+  onOpenSaved, savedCount, onSaveRequest, onPinRequest, onSelectRequest, nicknames, onRename, localAddress, liveAddress,
 }) {
   const [expanded, setExpanded] = useState(() => new Set([
-    'applications', 'pins', scope.client && groupKey('client', scope.client),
+    'applications', pinnedRequests.length && 'pins', pinnedClients.length && 'device-pins',
+    scope.client && groupKey('client', scope.client),
     scope.application && groupKey('application', scope.application),
     !scope.client && !scope.application && scope.host && 'domains', scope.host && hostKey(scope),
     ...(scope.path == null ? [] : scope.path.slice(1).split('/').map((_, index, segments) =>
@@ -82,6 +86,10 @@ export default function TrafficSidebar({
     applications: groupBy(entries.filter((entry) => entry.application?.id), (entry) => entry.application.id),
     domains: groupBy(entries, (entry) => entry.host),
   }), [entries])
+  const clientGroups = useMemo(() => {
+    const pinned = new Set(pinnedClients)
+    return [...clients].sort(([first], [second]) => Number(pinned.has(second)) - Number(pinned.has(first)))
+  }, [clients, pinnedClients])
 
   function toggle(key, forceOpen = false) {
     setExpanded((current) => {
@@ -105,17 +113,29 @@ export default function TrafficSidebar({
     setMenu(null)
   }
 
-  function requestNode(request, nextScope, active, repeated) {
+  function requestNode(request, nextScope, active, parentPath = '/') {
     const label = request.tunnel ? 'HTTPS 隧道' : request.method
     const name = request.tunnel ? label : label + ' ' + request.path
-    const query = request.path.indexOf('?')
-    return <button className="path-request" type="button" key={request.id} title={request.url}
-      aria-label={name + ' · #' + request.id}
-      aria-current={active && selectedId === request.id ? 'true' : undefined}
-      onClick={() => onSelectRequest(request, nextScope)}>
-      <FileCode2 size={12} aria-hidden="true" /><span className="mono">{label}{repeated && ' · #' + request.id}</span>
-      {!request.tunnel && query >= 0 && <small className="path-query mono">{request.path.slice(query)}</small>}
-    </button>
+    const path = (request.path ?? '').split(/[?#]/, 1)[0] || '/'
+    const shownPath = path === parentPath ? '/' : path.startsWith(parentPath + '/') ? path.slice(parentPath.length) : path
+    const pinned = pinnedRequests.some((pin) => pin.key === captureKey(request))
+    const replayable = canReplayCapture(request, liveAddress)
+    return <div className="path-request-row" key={request.id}>
+      <button className="path-request" type="button" title={request.url}
+        aria-label={name}
+        aria-current={active && selectedId === request.id ? 'true' : undefined}
+        onClick={() => onSelectRequest(request, nextScope)}>
+        <FileCode2 size={12} aria-hidden="true" /><span className="path-request-label mono">{label}</span>
+        {!request.tunnel && <small className="path-query mono">{shownPath}</small>}
+      </button>
+      {(onPinRequest || onSaveRequest) && <span className="path-request-actions">
+        {onPinRequest && <IconButton icon={pinned ? PinOff : Pin} size={12} disabled={!replayable && !pinned}
+          label={pinned ? `取消固定 ${name}` : `固定 ${name}`}
+          onClick={() => { onPinRequest(request); toggle('pins', true) }} />}
+        {onSaveRequest && <IconButton icon={Archive} size={12} disabled={!replayable}
+          label={`保存 ${name}`} onClick={() => onSaveRequest(request)} />}
+      </span>}
+    </div>
   }
 
   function pathNodes(node, hostScope, activeHost) {
@@ -139,7 +159,7 @@ export default function TrafficSidebar({
             }
           }} />
         {open && <div className="sidebar-tree-children sidebar-path-children">
-          {branch.captures.map((item) => requestNode(item, exactScope, activeHost, branch.captures.length > 1))}
+          {branch.captures.map((item) => requestNode(item, exactScope, activeHost, branch.path))}
           {pathNodes(branch, hostScope, activeHost)}
         </div>}
       </div>
@@ -157,7 +177,7 @@ export default function TrafficSidebar({
         <TreeRow label={host} icon={Globe2} count={requests.length} open={open}
           active={active && scope.path == null} onSelect={() => { setScope(nextScope); toggle(key, true) }} onToggle={() => toggle(key)} />
         {paths && <div className="sidebar-tree-children sidebar-path-children">
-          {paths.captures.map((request) => requestNode(request, nextScope, active, true))}
+          {paths.captures.map((request) => requestNode(request, nextScope, active, '/'))}
           {pathNodes(paths, nextScope, active)}
         </div>}
       </div>
@@ -169,9 +189,10 @@ export default function TrafficSidebar({
     const open = expanded.has(key)
     const nickname = clientNickname(client, nicknames)
     const label = nickname ? `${nickname} · ${client}` : client
+    const pinned = pinnedClients.includes(client)
     return <div key={client} data-client={client}>
       <TreeRow label={nickname || client} title={label} detail={nickname && client} count={requests.length}
-        icon={isLocalClient(client, localAddress) ? Monitor : Smartphone} open={open}
+        icon={isLocalClient(client, localAddress) ? Monitor : Smartphone} open={open} pinned={pinned}
         active={scope.client === client && !scope.host} onToggle={() => toggle(key)}
         onContextMenu={(event) => openClientMenu(event, client)}
         onSelect={() => { setScope({ client }); toggle(key, true) }}
@@ -208,8 +229,8 @@ export default function TrafficSidebar({
     <div className="host-list sidebar-tree">
       <section aria-label="收藏夹">
         <h2 className="host-group-label">收藏夹</h2>
-        <TreeRow label="固定" icon={Pin} count={pinnedRequests.length} open={expanded.has('pins')} onToggle={() => toggle('pins')} />
-        {expanded.has('pins') && Boolean(pinnedRequests.length) && <div className="sidebar-tree-children" role="region" aria-label="固定请求">
+        <TreeRow label="固定请求" icon={Pin} count={pinnedRequests.length} open={expanded.has('pins')} onToggle={() => toggle('pins')} />
+        {expanded.has('pins') && <div className="sidebar-tree-children" role="region" aria-label="固定请求">
           {pinnedRequests.map((pin) => <div className="capture-pin-row" key={pin.key}>
             <button type="button" title={pin.draft.url} onClick={() => {
               const latest = entries.findLast((entry) => captureKey(entry) === pin.key)
@@ -218,12 +239,24 @@ export default function TrafficSidebar({
             }}><Pin size={12} /><span className="mono">{pin.draft.method} {pin.label}</span></button>
             <IconButton icon={PinOff} size={13} label={`取消固定 ${pin.label}`} onClick={() => onUnpin(pin.key)} />
           </div>)}
+          {!pinnedRequests.length && <p className="host-empty">暂无固定请求</p>}
+        </div>}
+        <TreeRow label="固定设备" icon={Monitor} count={pinnedClients.length} open={expanded.has('device-pins')}
+          onToggle={() => toggle('device-pins')} />
+        {expanded.has('device-pins') && <div className="sidebar-tree-children" role="region" aria-label="固定设备">
+          {pinnedClients.map((client) => <div className="capture-pin-row" key={client}>
+            <button type="button" title={client} onClick={() => setScope({ client })}>
+              <Monitor size={12} /><span className="mono">{clientNickname(client, nicknames) || client}</span>
+            </button>
+            <IconButton icon={PinOff} size={13} label={`取消固定设备 ${client}`} onClick={() => onToggleClientPin(client)} />
+          </div>)}
+          {!pinnedClients.length && <p className="host-empty">暂无固定设备</p>}
         </div>}
         <TreeRow label="已保存请求" icon={Archive} count={savedCount} onSelect={onOpenSaved} />
       </section>
       <section aria-label="设备">
         <h2 className="host-group-label">设备</h2>
-        {[...clients].map(([client, requests]) => clientNode(client, requests))}
+        {clientGroups.map(([client, requests]) => clientNode(client, requests))}
         {!clients.size && <p className="host-empty">暂无设备流量</p>}
       </section>
       <section aria-label="全部流量分组">
@@ -245,9 +278,15 @@ export default function TrafficSidebar({
     {menu && <ContextMenu target={menu} label="客户端操作" groups={[[
       { id: 'rename', label: '重命名客户端…' },
       ...(clientNickname(menu.client, nicknames) ? [{ id: 'reset', label: '恢复默认名称' }] : []),
+    ], [
+      { id: 'pin', label: pinnedClients.includes(menu.client) ? '取消固定设备' : '固定设备' },
     ]]} onDismiss={closeClientMenu} onAction={(action) => {
       if (action === 'rename') setRenameClient(menu.client)
       if (action === 'reset') onRename(menu.client, '')
+      if (action === 'pin') {
+        onToggleClientPin(menu.client)
+        toggle('device-pins', true)
+      }
     }} />}
     {renameClient && <ClientNameDialog key={renameClient} client={renameClient}
       nickname={clientNickname(renameClient, nicknames)} onClose={() => setRenameClient(null)}
