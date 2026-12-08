@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, Weak,
     },
     task::{Context, Poll},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -50,8 +50,9 @@ use crate::captured_body::{self, BodyPage, CapturedBodies, Section};
 use crate::certificate::{Authority, LocalAuthority};
 use crate::external_proxy::{ConnectMode, ProxyStream, Route, ServerIp};
 use crate::local_mapping;
+use crate::mcp::{MockProxyResponse, MockService};
 use crate::mobile_certificate::CertificateDownload;
-use crate::tooling::{self, Breakpoint, Decision, RuntimeTools, ToolConfig, ToolKind, Waiters};
+use crate::tooling::{self, Breakpoint, Decision, RuntimeTools, ToolConfig, ToolKind};
 
 pub const PORT: u16 = 8888;
 pub const CAPTURE_HISTORY_LIMIT: usize = 500;
@@ -121,6 +122,19 @@ struct CaptureRecord {
     capture: Arc<Capture>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct ResponseBreakpoint {
+    id: u64,
+    url: String,
+    method: String,
+    status: u16,
+}
+
+struct BreakpointWaiter {
+    sender: oneshot::Sender<Decision>,
+    response: Option<ResponseBreakpoint>,
+}
+
 #[derive(Deserialize)]
 pub struct ApiRequest {
     method: String,
@@ -142,8 +156,9 @@ pub struct Shared {
     next_id: AtomicU64,
     hosts: RwLock<HashSet<String>>,
     tools: RwLock<Arc<RuntimeTools>>,
+    mock_proxy: RwLock<Weak<MockService>>,
     certificate_download: RwLock<Option<CertificateDownload>>,
-    waiters: Mutex<Waiters>,
+    waiters: Mutex<HashMap<u64, BreakpointWaiter>>,
     publish_breakpoint: Box<dyn Fn(Option<Breakpoint>, u64) + Send + Sync>,
     publish: Box<dyn Fn(Arc<Capture>, u64) + Send + Sync>,
 }
@@ -170,6 +185,7 @@ impl Shared {
             tools: RwLock::new(Arc::new(
                 RuntimeTools::new(ToolConfig::default()).expect("default tool configuration"),
             )),
+            mock_proxy: RwLock::new(Weak::new()),
             certificate_download: RwLock::new(None),
             waiters: Mutex::new(HashMap::new()),
             publish_breakpoint: Box::new(|_, _| {}),
@@ -308,28 +324,83 @@ impl Shared {
         *self.tools.write().expect("tool settings lock") = Arc::new(tools);
     }
 
+    pub(crate) fn attach_mock_proxy(&self, service: Weak<MockService>) {
+        *self.mock_proxy.write().expect("mock proxy lock") = service;
+    }
+
+    pub(crate) fn detach_mock_proxy(&self, service: &Weak<MockService>) {
+        let mut active = self.mock_proxy.write().expect("mock proxy lock");
+        if Weak::ptr_eq(&active, service) {
+            *active = Weak::new();
+        }
+    }
+
+    fn mock_proxy_response(&self, request: &Request<Body>) -> Option<MockProxyResponse> {
+        let service = self.mock_proxy.read().expect("mock proxy lock").upgrade()?;
+        service.proxy_response(request)
+    }
+
     pub fn resume(&self, id: u64, decision: Decision) -> Result<(), String> {
         decision.validate()?;
-        let sender = self
+        let waiter = self
             .waiters
             .lock()
             .expect("breakpoint lock")
             .remove(&id)
             .ok_or("断点已继续或已超时。")?;
-        sender
+        waiter
+            .sender
             .send(decision)
             .map_err(|_| "断点对应的连接已关闭。".into())
+    }
+
+    pub fn response_breakpoints(&self) -> Vec<ResponseBreakpoint> {
+        let mut responses: Vec<_> = self
+            .waiters
+            .lock()
+            .expect("breakpoint lock")
+            .values()
+            .filter_map(|waiter| waiter.response.clone())
+            .collect();
+        responses.sort_unstable_by_key(|response| response.id);
+        responses
+    }
+
+    pub fn continue_response_breakpoint(&self, id: u64) -> bool {
+        let waiter = {
+            let mut waiters = self.waiters.lock().expect("breakpoint lock");
+            if waiters
+                .get(&id)
+                .is_none_or(|waiter| waiter.response.is_none())
+            {
+                return false;
+            }
+            waiters.remove(&id)
+        };
+        waiter.is_some_and(|waiter| waiter.sender.send(Decision::default()).is_ok())
     }
 
     async fn pause(&self, mut hit: Breakpoint) -> Decision {
         let (send, receive) = oneshot::channel();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let response = (hit.stage == "response").then(|| ResponseBreakpoint {
+            id,
+            url: hit.url.clone(),
+            method: hit.method.clone(),
+            status: hit.status,
+        });
         {
             let mut waiters = self.waiters.lock().expect("breakpoint lock");
             if waiters.len() >= 16 {
                 return Decision::default();
             }
-            waiters.insert(id, send);
+            waiters.insert(
+                id,
+                BreakpointWaiter {
+                    sender: send,
+                    response,
+                },
+            );
         }
         let _pending = BreakpointWait { shared: self, id };
         hit.id = id;
@@ -1222,6 +1293,7 @@ struct CaptureHandler {
     prevent_store: bool,
     rule_url: Option<Uri>,
     rule_method: Option<Method>,
+    mock_response_breakpoint: bool,
     tools: Option<Arc<RuntimeTools>>,
     download: u32,
 }
@@ -1573,6 +1645,7 @@ impl CaptureHandler {
         let original_url = request.uri().clone();
         self.rule_url = Some(original_url.clone());
         self.rule_method = Some(request.method().clone());
+        self.mock_response_breakpoint = false;
         self.tools = Some(tools.clone());
         self.prevent_store = self.shared.disable_cache.load(Ordering::Acquire);
         let captures = self.shared.capturing.load(Ordering::Acquire);
@@ -1652,6 +1725,16 @@ impl CaptureHandler {
             if let Some((rule, location)) = tools.local_match(request.method(), &original_url) {
                 local_response = local_mapping::respond(rule.clone(), location).await;
                 rewritten = local_response.is_some();
+            }
+        }
+        if local_response.is_none()
+            && request.uri() == &original_url
+            && self.rule_method.as_ref() == Some(request.method())
+        {
+            if let Some(mock) = self.shared.mock_proxy_response(&request) {
+                self.mock_response_breakpoint = mock.response_breakpoint;
+                rewritten |= mock.mapped;
+                local_response = Some(mock.response);
             }
         }
         if local_response.is_none() {
@@ -1799,6 +1882,7 @@ impl CaptureHandler {
             prevent_store: false,
             rule_url: None,
             rule_method: None,
+            mock_response_breakpoint: false,
             tools: None,
             download: 0,
         }
@@ -1808,11 +1892,13 @@ impl CaptureHandler {
         if self.shared.capturing.load(Ordering::Acquire)
             && response.status() != StatusCode::SWITCHING_PROTOCOLS
         {
-            if let Some((url, _)) = self
-                .rule_url
-                .as_ref()
-                .zip(self.tools.as_ref())
-                .filter(|(url, tools)| breakpoint_matches(tools, url, "response"))
+            if let Some((url, _)) =
+                self.rule_url
+                    .as_ref()
+                    .zip(self.tools.as_ref())
+                    .filter(|(url, tools)| {
+                        self.mock_response_breakpoint || breakpoint_matches(tools, url, "response")
+                    })
             {
                 let encoded = response.headers().contains_key(header::CONTENT_ENCODING);
                 let body = breakpoint_body(response.body_mut(), encoded).await;

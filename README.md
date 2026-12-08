@@ -72,7 +72,7 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 
 ## MCP 服务
 
-在桌面版打开「工具 → MCP 服务…」，选择本机端口（默认 `8765`）并点击「启动服务」。在同一台电脑的 MCP 客户端选择 Streamable HTTP，填入弹窗里的服务地址 `http://127.0.0.1:8765/mcp`，并添加 `Authorization: Bearer <访问令牌>` 请求头。请让客户端直连本机地址。服务默认关闭，每次启动都会生成新的令牌。
+在桌面版打开「工具 → MCP 服务…」，选择本机端口（默认 `8765`）并点击「启动服务」。在同一台电脑的 MCP 客户端选择 Streamable HTTP，填入弹窗里的服务地址 `http://127.0.0.1:8765/mcp`，并添加 `Authorization: Bearer <访问令牌>` 请求头。请让客户端直连本机地址。首次使用时服务关闭。启用后，Hopxy 会记住端口并在下次打开时自动启动 MCP。点击「停止服务」可取消自动启动。服务每次启动都会生成新的令牌。
 
 `list_captures` 按完成时间倒序查询当前会话最近 500 条抓包摘要。可按 `host`（域名或 IP，不含端口）和 `status`（HTTP 状态码）筛选，`limit` 默认 25，最多 100。删除或清空抓包会同步更新查询结果。 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
@@ -84,12 +84,22 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 | --- | --- |
 | `upsert_mock` | 按 `method` 和 `path` 创建或替换响应。可设置 `status`、`contentType` 和 `body`。 |
 | `list_mocks` / `delete_mock` | 查看当前会话的 Mock 地址和规则，或按 `method`、`path` 删除规则。 |
+| `configure_mock` | 按 `method` 和 `path` 设置 `enabled`（启停规则）或 `responseBreakpoint`（启停响应断点）。 |
+| `list_mock_breakpoints` / `continue_mock_response` | 查看本地 Mock 中已暂停的响应，并按 `id` 原样放行。断点超过 30 秒会自动放行，停用规则、停用断点或删除规则也会放行已等待的响应。 |
+| `upsert_mock_proxy_rule` | 为经过 Hopxy 主代理的本地 Mock 创建规则。提供原始 `method`、`path`，可用 `mockPath` 指定同一方法下另一条 Mock 响应，并通过 `responseBreakpoint` 启用代理响应断点。 |
+| `list_mock_proxy_rules` | 查看当前 MCP 会话创建的代理规则。 |
+| `set_mock_proxy_rule_enabled` / `delete_mock_proxy_rule` | 按 `method`、`path` 和 `enabled` 启停规则，或按 `method`、`path` 删除规则。 |
 | `send_mock_request` | 按 `method` 和 `path` 实际请求 Hopxy 的本地 Mock，返回状态码、内容类型、正文和耗时。 |
 | `prepare_request` | 提供 `method` 和完整的 HTTP 或 HTTPS `url`，可选填 `headers` 对象及 `body` 文本。Hopxy 会打开请求草稿，检查后点击「发送」即可发起真实请求。 |
 | `prepare_request_mapping` | 提供原请求的 `method` 和完整 `url`，打开精确匹配的本地映射草稿。可用 `mockPath` 复制同一方法下已有 Mock 的响应，检查并保存后启用映射。 |
 | `prepare_response_breakpoint` | 提供原请求的完整 `url`，打开「响应」阶段的断点草稿。检查并保存后，命中的响应会在 Hopxy 中暂停。 |
+| `list_response_breakpoints` / `continue_response_breakpoint` | 查看已命中 Hopxy 代理断点的响应，并按 `id` 原样放行。 |
 
 例如，用 `upsert_mock` 创建 `GET /api/items`，设 `contentType` 为 `application/json`，把 `body` 填成 `{"items":[]}` 这段文本。随后用 `send_mock_request` 请求同一路径，或从本机用 `upsert_mock` 返回的 `url` 和 `authorization` 值发出 HTTP 请求。直接请求时把 `authorization` 填入 `Authorization` 请求头。Mock 使用独立的本机临时端口和令牌，停止 MCP 服务后当前规则随会话结束。
+
+用 `configure_mock` 启用响应断点后，可以并行调用 `send_mock_request` 和 `list_mock_breakpoints`，再用 `continue_mock_response` 放行并读取结果。
+
+通过 Hopxy 主代理请求同一会话的 Mock 地址时，会匹配该会话的 Mock 代理规则。请求沿用 Mock 的访问令牌。开启抓包后，命中的代理响应断点通过 `list_response_breakpoints` 和 `continue_response_breakpoint` 查看及放行。停用或删除代理规则后，新请求会继续匹配原来的 Mock。停止 MCP 服务时，这类代理规则随会话结束。
 
 ## 源码管理
 

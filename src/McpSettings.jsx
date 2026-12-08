@@ -5,8 +5,8 @@ import { desktop, errorMessage } from './desktop.js'
 import { ToolDialog } from './ToolSettings.jsx'
 
 export default function McpSettings({ onClose }) {
-  const [connection, setConnection] = useState(undefined)
-  const [port, setPort] = useState(8765)
+  const [service, setService] = useState(undefined)
+  const [port, setPort] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState('')
@@ -15,19 +15,20 @@ export default function McpSettings({ onClose }) {
     let active = true
     desktop.mcpInfo().then((result) => {
       if (!active) return
-      setConnection(result)
-      if (result) setPort(result.port)
+      setService(result)
+      setPort(result.port)
     }).catch((problem) => { if (active) setError(errorMessage(problem)) })
     return () => { active = false }
   }, [])
 
-  async function toggleService(event) {
-    event.preventDefault()
+  async function changeService(nextPort) {
     setBusy(true)
     setError('')
     setCopied('')
     try {
-      setConnection(await desktop.setMcp(connection ? null : Number(port)))
+      const result = await desktop.setMcp(nextPort)
+      setService(result)
+      setPort(result.port)
     } catch (problem) {
       setError(errorMessage(problem))
     } finally {
@@ -46,12 +47,20 @@ export default function McpSettings({ onClose }) {
     }
   }
 
-  const loaded = connection !== undefined
-  return <ToolDialog title="MCP 服务" icon={Cable} className="mcp-settings" onClose={onClose} error={error}
-    actions={<button className={connection ? 'outline-button' : 'primary-button'} type="submit" form="mcp-settings"
-      disabled={!loaded || busy}>{connection ? '停止服务' : '启动服务'}</button>}>
+  const loaded = service !== undefined
+  const connection = service?.connection
+  return <ToolDialog title="MCP 服务" icon={Cable} className="mcp-settings" onClose={onClose} error={error || service?.error}
+    actions={<>
+      {!connection && service?.autoStart && <button className="outline-button" type="button" disabled={busy}
+        onClick={() => changeService(null)}>取消自动启动</button>}
+      <button className={connection ? 'outline-button' : 'primary-button'} type="submit" form="mcp-settings"
+        disabled={!loaded || busy}>{connection ? '停止服务' : '启动服务'}</button>
+    </>}>
     <p>通过 Streamable HTTP 读取抓包的请求和响应，包括标头和正文。也可管理本地 Mock 和打开调试草稿。</p>
-    <form id="mcp-settings" className="tool-fields" onSubmit={toggleService} aria-busy={busy}>
+    <form id="mcp-settings" className="tool-fields" onSubmit={(event) => {
+      event.preventDefault()
+      changeService(connection ? null : Number(port))
+    }} aria-busy={busy}>
       {!loaded ? <p role="status">{error ? '无法读取服务状态' : '正在读取服务状态…'}</p>
         : connection ? <>
           <div className="form-label">
@@ -75,6 +84,7 @@ export default function McpSettings({ onClose }) {
         </> : <label className="form-label">本机端口
           <input className="mono" type="number" inputMode="numeric" min="1" max="65535" step="1" required
             value={port} disabled={busy} onChange={(event) => setPort(event.target.value)} />
+          <span className="tool-pattern-note">启用后，MCP 服务会随 Hopxy 启动。</span>
         </label>}
     </form>
   </ToolDialog>

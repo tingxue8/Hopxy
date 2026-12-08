@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     convert::Infallible,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Weak},
     time::Duration,
 };
 
@@ -31,6 +31,10 @@ use crate::{
 };
 
 mod mock;
+mod service;
+
+pub(crate) use mock::{MockProxyResponse, MockService};
+pub use service::{Service, Status};
 
 const PATH: &str = "/mcp";
 const BODY_LIMIT: usize = 64 * 1024;
@@ -52,6 +56,8 @@ const READ_CAPTURE_BODY: &str = "read_capture_body";
 const PREPARE_REQUEST: &str = "prepare_request";
 const PREPARE_REQUEST_MAPPING: &str = "prepare_request_mapping";
 const PREPARE_RESPONSE_BREAKPOINT: &str = "prepare_response_breakpoint";
+const LIST_RESPONSE_BREAKPOINTS: &str = "list_response_breakpoints";
+const CONTINUE_RESPONSE_BREAKPOINT: &str = "continue_response_breakpoint";
 const DEFAULT_LIMIT: usize = 25;
 const MAX_LIMIT: usize = 100;
 const DEFAULT_BODY_PAGE: usize = 32 * 1024;
@@ -74,6 +80,17 @@ pub struct Server {
     task: JoinHandle<()>,
 }
 
+struct MockProxyRegistration {
+    network: Arc<Shared>,
+    service: Weak<MockService>,
+}
+
+impl Drop for MockProxyRegistration {
+    fn drop(&mut self) {
+        self.network.detach_mock_proxy(&self.service);
+    }
+}
+
 impl Server {
     pub async fn start(
         network: Arc<Shared>,
@@ -91,16 +108,23 @@ impl Server {
             endpoint: format!("http://{host}{PATH}"),
             token: token.clone(),
         };
-        let (mock_listener, mocks) = mock::MockService::bind().await?;
+        let (mock_listener, mocks) = MockService::bind().await?;
+        let mocks = Arc::new(mocks);
+        let registration = MockProxyRegistration {
+            network: network.clone(),
+            service: Arc::downgrade(&mocks),
+        };
+        network.attach_mock_proxy(registration.service.clone());
         let context = Arc::new(Context {
             network,
             access: Access { host, token },
-            mocks: Arc::new(mocks),
+            mocks,
             open_draft: Box::new(open_draft),
         });
         let mocks = context.mocks.clone();
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
+            let _registration = registration;
             tokio::select! {
                 _ = &mut stopped => {},
                 _ = serve(listener, move |request| {
@@ -157,7 +181,7 @@ where
                     });
                     let mut server = http1::Builder::new();
                     server.keep_alive(false);
-                    let _ = tokio::time::timeout(Duration::from_secs(10),
+                    let _ = tokio::time::timeout(mock::REQUEST_TIMEOUT + Duration::from_secs(5),
                         server.serve_connection(TokioIo::new(socket), service)).await;
                 });
             }
@@ -335,6 +359,7 @@ async fn rpc(message: Value, headers: &HeaderMap, context: &Context) -> HttpResp
             let mut tools = vec![capture_tool(), request_draft_tool()];
             tools.extend(capture_detail_tools());
             tools.extend(rule_tools());
+            tools.extend(response_breakpoint_tools());
             tools.extend(mock::tools());
             json!({"tools": tools})
         }
@@ -538,6 +563,31 @@ struct BreakpointDraft {
     url: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseBreakpointId {
+    id: u64,
+}
+
+fn response_breakpoint_tools() -> [Value; 2] {
+    [
+        json!({
+            "name": LIST_RESPONSE_BREAKPOINTS,
+            "description": "List responses paused by existing Hopxy proxy breakpoints.",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+            "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}}
+        }),
+        json!({
+            "name": CONTINUE_RESPONSE_BREAKPOINT,
+            "description": "Release one already paused Hopxy proxy response unchanged, as if the user clicked Continue in the desktop dialog.",
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {
+                "id": {"type": "integer", "minimum": 1, "description": "ID from list_response_breakpoints."}
+            }}
+        }),
+    ]
+}
+
 fn request_draft_tool() -> Value {
     json!({
         "name": PREPARE_REQUEST,
@@ -599,6 +649,16 @@ async fn call_tool(
         )?,
         Some(PREPARE_RESPONSE_BREAKPOINT) => {
             show_draft(context, DesktopDraft::Rule(breakpoint_draft(arguments)?))?
+        }
+        Some(LIST_RESPONSE_BREAKPOINTS) if arguments.is_empty() => {
+            json!({"breakpoints": context.network.response_breakpoints()})
+        }
+        Some(LIST_RESPONSE_BREAKPOINTS) => {
+            return Err("list_response_breakpoints does not take arguments")
+        }
+        Some(CONTINUE_RESPONSE_BREAKPOINT) => {
+            let query: ResponseBreakpointId = parse_arguments(arguments)?;
+            json!({"continued": context.network.continue_response_breakpoint(query.id)})
         }
         Some(name) => context.mocks.call(name, arguments).await?,
         None => return Err("Unknown tool"),
@@ -1060,6 +1120,368 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn manages_mock_breakpoints_and_cleanup_through_mcp() {
+        let network = Arc::new(Shared::new(|_, _| {}));
+        let server = Server::start(network, 0, |_| Ok(())).await.unwrap();
+        let connection = server.info().unwrap();
+        let client = client();
+        let call = |name: &str, arguments: Value| {
+            post(&client, &connection).bearer_auth(&connection.token)
+                .body(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string())
+        };
+        let mock = json!({"method": "GET", "path": "/content"});
+        let mut definition = mock.clone();
+        definition["status"] = json!(201);
+        definition["body"] = json!("original mock body");
+        let result = call("upsert_mock", definition.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        for action in ["continue", "disable", "delete"] {
+            let mut config = mock.clone();
+            config["enabled"] = json!(true);
+            config["responseBreakpoint"] = json!(true);
+            assert_eq!(
+                call("configure_mock", config)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+            let pending_request = call("send_mock_request", mock.clone());
+            let pending_request =
+                tokio::spawn(
+                    async move { json_response(pending_request.send().await.unwrap()).await },
+                );
+            let breakpoint = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let listed = json_response(
+                        call("list_mock_breakpoints", json!({}))
+                            .send()
+                            .await
+                            .unwrap(),
+                    )
+                    .await;
+                    if let Some(hit) = listed["result"]["structuredContent"]["breakpoints"]
+                        .as_array()
+                        .unwrap()
+                        .first()
+                    {
+                        break hit.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(breakpoint["path"], "/content");
+            assert_eq!(breakpoint["status"], 201);
+            assert!(!pending_request.is_finished());
+            let response = match action {
+                "continue" => call("continue_mock_response", json!({"id": breakpoint["id"]})),
+                "disable" => {
+                    let mut config = mock.clone();
+                    config["enabled"] = json!(false);
+                    call("configure_mock", config)
+                }
+                _ => call("delete_mock", mock.clone()),
+            }
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let result = pending_request.await.unwrap();
+            let result = &result["result"]["structuredContent"];
+            assert_eq!(result["status"], 201);
+            assert_eq!(result["body"], "original mock body");
+            let listed = json_response(
+                call("list_mock_breakpoints", json!({}))
+                    .send()
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(
+                listed["result"]["structuredContent"]["breakpoints"],
+                json!([])
+            );
+            if action != "continue" {
+                let missing = json_response(
+                    call("send_mock_request", mock.clone())
+                        .send()
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(missing["result"]["structuredContent"]["status"], 404);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manages_proxy_rules_for_its_mock_listener_through_mcp() {
+        let (signal, mut paused) = mpsc::unbounded_channel();
+        let network = Arc::new(Shared::new(|_, _| {}).with_breakpoints(move |hit, _| {
+            if let Some(hit) = hit {
+                let _ = signal.send(hit);
+            }
+        }));
+        network.capturing.store(true, Ordering::Release);
+        let root = tempfile::tempdir().unwrap();
+        let proxy = network::launch(
+            network.clone(),
+            Authority::load(root.path()).unwrap(),
+            network::loopback(0),
+        )
+        .await
+        .unwrap();
+        let through_proxy = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{}", proxy.address)).unwrap())
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let server = Server::start(network.clone(), 0, |_| Ok(())).await.unwrap();
+        let connection = server.info().unwrap();
+        let client = client();
+        let call = |name: &str, arguments: Value| {
+            post(&client, &connection).bearer_auth(&connection.token)
+                .body(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string())
+        };
+        let source = json_response(
+            call(
+                "upsert_mock",
+                json!({"method": "GET", "path": "/source", "body": "original"}),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let source = &source["result"]["structuredContent"];
+        let url = source["url"].as_str().unwrap();
+        let auth = source["authorization"].as_str().unwrap();
+        assert_eq!(
+            call(
+                "upsert_mock",
+                json!({"method": "GET", "path": "/target", "status": 202, "body": "replacement"})
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::OK
+        );
+        let invalid = call(
+            "upsert_mock_proxy_rule",
+            json!({"method": "GET", "path": "/source", "mockPath": "http://example.test/"}),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        let rule = json!({"method": "GET", "path": "/source", "mockPath": "/target", "responseBreakpoint": true, "enabled": false});
+        assert_eq!(
+            call("upsert_mock_proxy_rule", rule)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let request = || through_proxy.get(url).header(header::AUTHORIZATION, auth);
+        let original = request().send().await.unwrap();
+        assert_eq!(original.text().await.unwrap(), "original");
+
+        let toggle = |enabled| {
+            call(
+                "set_mock_proxy_rule_enabled",
+                json!({"method": "GET", "path": "/source", "enabled": enabled}),
+            )
+        };
+        let enabled = json_response(toggle(true).send().await.unwrap()).await;
+        assert_eq!(enabled["result"]["structuredContent"]["enabled"], true);
+        let direct = client
+            .get(url)
+            .header(header::AUTHORIZATION, auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct.text().await.unwrap(), "original");
+        assert_eq!(
+            through_proxy.get(url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let pending = request();
+        let pending = tokio::spawn(async move { pending.send().await.unwrap() });
+        let hit = tokio::time::timeout(Duration::from_secs(2), paused.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.stage, "response");
+        assert_eq!(hit.url, url);
+        assert_eq!(hit.status, 202);
+        let resumed = json_response(
+            call(CONTINUE_RESPONSE_BREAKPOINT, json!({"id": hit.id}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(resumed["result"]["structuredContent"]["continued"], true);
+        let mapped = pending.await.unwrap();
+        assert_eq!(mapped.status(), StatusCode::ACCEPTED);
+        assert_eq!(mapped.text().await.unwrap(), "replacement");
+
+        assert_eq!(toggle(false).send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            request().send().await.unwrap().text().await.unwrap(),
+            "original"
+        );
+        assert_eq!(toggle(true).send().await.unwrap().status(), StatusCode::OK);
+        let deleted = json_response(
+            call(
+                "delete_mock_proxy_rule",
+                json!({"method": "GET", "path": "/source"}),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(deleted["result"]["structuredContent"]["removed"], true);
+        let listed = json_response(
+            call("list_mock_proxy_rules", json!({}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(listed["result"]["structuredContent"]["rules"], json!([]));
+        assert_eq!(
+            request().send().await.unwrap().text().await.unwrap(),
+            "original"
+        );
+        assert!(network.tools().config.rules.is_empty());
+        server.stop().await;
+        proxy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn continues_an_existing_proxy_response_without_editing_it() {
+        use crate::tooling::{Breakpoint, Decision, RuntimeTools, ToolConfig};
+
+        let (signal, mut paused) = mpsc::unbounded_channel::<Breakpoint>();
+        let network = Arc::new(Shared::new(|_, _| {}).with_breakpoints(move |hit, _| {
+            if let Some(hit) = hit {
+                let _ = signal.send(hit);
+            }
+        }));
+        network.capturing.store(true, Ordering::Release);
+        let origin = TcpListener::bind(network::loopback(0)).await.unwrap();
+        let url = format!("http://{}/fixture", origin.local_addr().unwrap());
+        let origin_task = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 7\r\nX-Fixture: original\r\nConnection: close\r\n\r\nfixture").await.unwrap();
+        });
+        network.set_tools(
+            RuntimeTools::new(ToolConfig {
+                rules: vec![Rule {
+                    kind: ToolKind::Breakpoint,
+                    enabled: true,
+                    pattern: url.clone(),
+                    stage: "both".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let proxy = network::launch(
+            network.clone(),
+            Authority::load(root.path()).unwrap(),
+            network::loopback(0),
+        )
+        .await
+        .unwrap();
+        let browser = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{}", proxy.address)).unwrap())
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let request = tokio::spawn(async move { browser.get(url).send().await.unwrap() });
+        let server = Server::start(network.clone(), 0, |_| Ok(())).await.unwrap();
+        let connection = server.info().unwrap();
+        let client = client();
+        let call = |name: &str, arguments: Value| {
+            post(&client, &connection).bearer_auth(&connection.token)
+                .body(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string())
+        };
+        let before = tokio::time::timeout(Duration::from_secs(2), paused.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.stage, "request");
+        let continued = json_response(
+            call(CONTINUE_RESPONSE_BREAKPOINT, json!({"id": before.id}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(continued["result"]["structuredContent"]["continued"], false);
+        network.resume(before.id, Decision::default()).unwrap();
+        let after = tokio::time::timeout(Duration::from_secs(2), paused.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = json_response(
+            call(LIST_RESPONSE_BREAKPOINTS, json!({}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            listed["result"]["structuredContent"]["breakpoints"][0]["id"],
+            after.id
+        );
+        assert_eq!(
+            listed["result"]["structuredContent"]["breakpoints"][0]["status"],
+            202
+        );
+        let invalid = call(
+            CONTINUE_RESPONSE_BREAKPOINT,
+            json!({"id": after.id, "status": 200}),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        let continued = json_response(
+            call(CONTINUE_RESPONSE_BREAKPOINT, json!({"id": after.id}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(continued["result"]["structuredContent"]["continued"], true);
+        let original = request.await.unwrap();
+        assert_eq!(original.status(), StatusCode::ACCEPTED);
+        assert_eq!(original.headers()["x-fixture"], "original");
+        assert_eq!(original.text().await.unwrap(), "fixture");
+        origin_task.await.unwrap();
+        proxy.shutdown().await;
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -13,7 +13,6 @@ use hudsucker::hyper::{header, http::HeaderMap, Method, Response, StatusCode, Ur
 use hudsucker::Body;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -572,8 +571,6 @@ pub fn reply(status: StatusCode, message: impl Into<String>) -> Response<Body> {
         .body(Body::from(message.into()))
         .expect("static response headers")
 }
-
-pub type Waiters = HashMap<u64, oneshot::Sender<Decision>>;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

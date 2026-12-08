@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, RwLock,
@@ -40,7 +40,7 @@ use tooling::{Breakpoint, Decision, Rule, RuntimeTools, ToolConfig, ToolKind};
 struct Desktop {
     network: Arc<Shared>,
     server: Mutex<Option<Server>>,
-    mcp: Mutex<Option<mcp::Server>>,
+    mcp: Mutex<mcp::Service>,
     proxy_enabled: AtomicBool,
     proxy_error: RwLock<Option<String>>,
     system_proxy: Arc<system_proxy::Manager>,
@@ -116,8 +116,8 @@ async fn proxy_info(state: State<'_, Desktop>) -> Result<ProxyInfo, String> {
 }
 
 #[tauri::command]
-async fn mcp_info(state: State<'_, Desktop>) -> Result<Option<mcp::ConnectionInfo>, String> {
-    Ok(state.mcp.lock().await.as_ref().and_then(mcp::Server::info))
+async fn mcp_info(state: State<'_, Desktop>) -> Result<mcp::Status, String> {
+    Ok(state.mcp.lock().await.status())
 }
 
 #[tauri::command]
@@ -125,34 +125,29 @@ async fn set_mcp(
     app: AppHandle,
     state: State<'_, Desktop>,
     port: Option<u16>,
-) -> Result<Option<mcp::ConnectionInfo>, String> {
-    let mut server = state.mcp.lock().await;
-    match port {
-        Some(0) => return Err("请输入 1 到 65535 之间的端口。".into()),
-        Some(port) => {
-            if let Some(connection) = server.as_ref().and_then(mcp::Server::info) {
-                if connection.port == port {
-                    return Ok(Some(connection));
-                }
-                return Err("请停止 MCP 服务后再更改端口。".into());
-            }
-            *server = Some(
-                mcp::Server::start(state.network.clone(), port, move |draft| {
-                    let window = app.get_webview_window("main").ok_or("找不到主窗口。")?;
-                    window
-                        .emit("relay-mcp-draft", draft)
-                        .map_err(|error| error.to_string())
-                })
-                .await?,
-            );
-        }
-        None => {
-            if let Some(previous) = server.take() {
-                previous.stop().await;
-            }
-        }
+) -> Result<mcp::Status, String> {
+    state
+        .mcp
+        .lock()
+        .await
+        .change(
+            &state.data,
+            state.network.clone(),
+            port,
+            mcp_draft_sender(app),
+        )
+        .await
+}
+
+fn mcp_draft_sender(
+    app: AppHandle,
+) -> impl Fn(mcp::DesktopDraft) -> Result<(), String> + Send + Sync + 'static {
+    move |draft| {
+        let window = app.get_webview_window("main").ok_or("找不到主窗口。")?;
+        window
+            .emit("relay-mcp-draft", draft)
+            .map_err(|error| error.to_string())
     }
-    Ok(server.as_ref().and_then(mcp::Server::info))
 }
 
 #[tauri::command]
@@ -288,24 +283,21 @@ mod proxy_config_tests {
     }
 }
 
-fn write_tools(data: &std::path::Path, config: &ToolConfig) -> Result<(), String> {
-    use std::io::Write;
-    fs::create_dir_all(data).map_err(|error| error.to_string())?;
+fn write_tools(data: &Path, config: &ToolConfig) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("调试工具配置超过 8 MB。".into());
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(data).map_err(|error| error.to_string())?;
-    temporary
-        .write_all(&bytes)
-        .map_err(|error| error.to_string())?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| error.to_string())?;
-    temporary
-        .persist(data.join(TOOL_CONFIG_FILE))
-        .map_err(|error| error.to_string())?;
+    write_data_file(data, TOOL_CONFIG_FILE, &bytes).map_err(|error| error.to_string())
+}
+
+fn write_data_file(data: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    fs::create_dir_all(data)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(data)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(data.join(name))?;
     Ok(())
 }
 
@@ -886,7 +878,7 @@ fn main() {
             app.manage(Desktop {
                 network: Arc::new(network),
                 server: Mutex::new(None),
-                mcp: Mutex::new(None),
+                mcp: Mutex::new(mcp::Service::load(&data)),
                 proxy_enabled: AtomicBool::new(true),
                 proxy_error: RwLock::new(None),
                 system_proxy: Arc::new(system_proxy::Manager::default()),
@@ -905,6 +897,17 @@ fn main() {
             if let Err(error) = tauri::async_runtime::block_on(set_proxy_running(&state, true)) {
                 eprintln!("Hopxy proxy could not start: {error}");
             }
+            tauri::async_runtime::block_on(async {
+                state
+                    .mcp
+                    .lock()
+                    .await
+                    .restore(
+                        state.network.clone(),
+                        mcp_draft_sender(app.handle().clone()),
+                    )
+                    .await;
+            });
             let restored = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = restored.state::<Desktop>();
