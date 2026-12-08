@@ -50,7 +50,7 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
    git push origin v0.2.3
    ```
 
-3. 在 GitHub Actions 中查看构建结果。选中的平台构建成功后，工作流会将安装包附到 GitHub Releases 草稿。也可以手动运行工作流，在 `platform` 中选择全部或单个平台，安装包会保存在该次运行的 Artifacts 中。 [GitHub Actions 工作流语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [GitHub Release 草稿说明](https://cli.github.com/manual/gh_release_create)
+3. 选中的平台构建成功后，工作流会自动发布到 GitHub Releases。已有同名 Release 时，工作流先上传并校验新安装包，再移除该版本的旧安装包。手动运行工作流时，`platform` 可以选择全部或单个平台，安装包会保存在该次运行的 Artifacts 中。 [GitHub Actions 工作流语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [GitHub Release 说明](https://cli.github.com/manual/gh_release_create)
 
 默认的 macOS 构建使用 ad hoc 签名。公开分发时需配置 Apple Developer ID 签名和公证。 [Tauri macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)
 

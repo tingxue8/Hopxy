@@ -32,11 +32,11 @@ jobs:
     outputs:
       matrix: ${{ steps.packages.outputs.matrix }}
       extensions: ${{ steps.packages.outputs.extensions }}
+      tag-object: ${{ steps.packages.outputs.tag-object }}
     steps:
       - uses: actions/checkout@v6
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
       - name: Select build matrix
         id: packages
@@ -60,6 +60,7 @@ jobs:
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             platform=${REQUESTED_PLATFORM:-all}
           elif [[ "$EVENT_NAME" == push && "$REF_TYPE" == tag ]]; then
+            printf 'tag-object=%s\n' "$(git rev-parse "$TAG_REF")" >> "$GITHUB_OUTPUT"
             if [[ $(git cat-file -t "$TAG_REF") == tag ]]; then
               selection=$(git for-each-ref --format='%(trailers:key=Packages,valueonly,unfold)' "$TAG_REF")
               platform=${selection:-all}
@@ -149,54 +150,28 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  draft-release:
-    name: Attach packages to release draft
+  release:
+    name: Publish desktop release
     needs: [select-packages, build]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           pattern: Hopxy-*
           path: release-assets
           merge-multiple: true
-      - name: Attach selected desktop installers
+      - name: Publish selected desktop installers
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG_OBJECT: ${{ needs.select-packages.outputs.tag-object }}
           PACKAGE_EXTENSIONS: ${{ needs.select-packages.outputs.extensions }}
-        run: |
-          shopt -s nullglob
-          assets=()
-          read -r -a extensions <<< "$PACKAGE_EXTENSIONS"
-          for extension in "${extensions[@]}"; do
-            matches=(release-assets/*."$extension")
-            if [[ "${#matches[@]}" -ne 1 ]]; then
-              echo "::error::Expected one .$extension package for $RELEASE_TAG."
-              exit 1
-            fi
-            assets+=("${matches[0]}")
-          done
-
-          if draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [[ "$draft" != true ]]; then
-              echo "::notice::Release $RELEASE_TAG is published. The new builds are available in Actions artifacts."
-              exit 0
-            fi
-            existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-            missing=()
-            for asset in "${assets[@]}"; do
-              if ! grep -Fqx -- "${asset##*/}" <<< "$existing"; then
-                missing+=("$asset")
-              fi
-            done
-            if ((${#missing[@]})); then
-              gh release upload "$RELEASE_TAG" "${missing[@]}"
-            fi
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --draft --verify-tag --generate-notes --title "Hopxy $RELEASE_TAG"
-          fi
+        run: bash scripts/publish-release.sh
