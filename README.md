@@ -34,7 +34,7 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 
 ## 版本发布
 
-[桌面构建工作流](.github/workflows/desktop.yml)会在普通分支推送和 Pull Request 时运行 Rust 测试并构建前端。推送符合 `vX.Y.Z` 的 Tag 后，工作流会额外构建以下桌面安装包。
+[桌面构建工作流](.github/workflows/desktop.yml)会在普通分支推送和 Pull Request 时运行 Rust 测试并构建前端。推送符合 `vX.Y.Z` 的 Tag 后，工作流默认构建全部桌面安装包。注解 Tag 可以通过 `Packages: macos`、`Packages: windows` 或 `Packages: linux` 选择单个平台。
 
 | 平台 | 安装包 |
 | --- | --- |
@@ -43,14 +43,14 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 | Ubuntu 24.04 x64 | `.deb` |
 
 1. 将 `src-tauri/tauri.conf.json` 和 `src-tauri/Cargo.toml` 的版本改成同一个值，然后运行 `cargo update --workspace --manifest-path src-tauri/Cargo.toml` 更新锁文件。HAR 导出版本维护在 `src/captureActions.js`。
-2. 提交版本变更和工作流后创建并推送 Tag。以下命令以 `0.2.3` 为例。
+2. 提交版本变更和工作流后创建并推送 Tag。以下示例只构建 macOS 通用安装包。
 
    ```bash
-   git tag -a v0.2.3 -m "Hopxy 0.2.3"
+   git tag -a v0.2.3 -m "Hopxy 0.2.3" -m "Packages: macos"
    git push origin v0.2.3
    ```
 
-3. 在 GitHub Actions 中查看各平台的构建结果和安装包。全部成功后，工作流会将安装包附到 GitHub Releases 草稿。也可以在 Actions 中手动运行工作流，只生成安装包用于测试。 [GitHub Actions 工作流语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [GitHub Release 草稿说明](https://cli.github.com/manual/gh_release_create)
+3. 在 GitHub Actions 中查看构建结果。选中的平台构建成功后，工作流会将安装包附到 GitHub Releases 草稿。也可以手动运行工作流，在 `platform` 中选择全部或单个平台，安装包会保存在该次运行的 Artifacts 中。 [GitHub Actions 工作流语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [GitHub Release 草稿说明](https://cli.github.com/manual/gh_release_create)
 
 默认的 macOS 构建使用 ad hoc 签名。公开分发时需配置 Apple Developer ID 签名和公证。 [Tauri macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)
 
@@ -69,6 +69,23 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 「自定义预览标签」「自定义列」和「自定义工具栏」控制工作区显示。「导入／导出设置」使用 Hopxy 的 JSON 配置格式。Java VM 证书安装使用 JDK keytool，macOS 和 Linux 的 Firefox 配置文件安装需要 NSS certutil。「添加自定义证书」接受 PEM 根证书及对应私钥文件。
 
 抓包记录和正文可在当前会话内查看与导出。侧边栏里的规则作用于 API 测试台，系统「工具」菜单里的断点和映射作用于经过代理的请求。
+
+## MCP 服务
+
+在桌面版打开「工具 → MCP 服务…」，选择本机端口（默认 `8765`）并点击「启动服务」。在同一台电脑的 MCP 客户端选择 Streamable HTTP，填入弹窗里的服务地址 `http://127.0.0.1:8765/mcp`，并添加 `Authorization: Bearer <访问令牌>` 请求头。请让客户端直连本机地址。服务默认关闭，每次启动都会生成新的令牌。
+
+`list_captures` 按完成时间倒序查询当前会话最近 500 条抓包摘要。可按 `host`（域名或 IP，不含端口）和 `status`（HTTP 状态码）筛选，`limit` 默认 25，最多 100。摘要包含请求方法、域名、状态码、耗时和字节数。请求地址、请求头、响应头和正文留在 Hopxy。删除或清空抓包会同步更新查询结果。 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+### 本地 Mock 和发起请求
+
+| MCP 工具 | 用法 |
+| --- | --- |
+| `upsert_mock` | 按 `method` 和 `path` 创建或替换响应。可设置 `status`、`contentType` 和 `body`。 |
+| `list_mocks` / `delete_mock` | 查看当前会话的 Mock 地址和规则，或按 `method`、`path` 删除规则。 |
+| `send_mock_request` | 按 `method` 和 `path` 实际请求 Hopxy 的本地 Mock，返回状态码、内容类型、正文和耗时。 |
+| `prepare_request` | 提供 `method` 和完整的 HTTP 或 HTTPS `url`，可选填 `headers` 对象及 `body` 文本。Hopxy 会打开请求草稿，检查后点击「发送」即可发起真实请求。 |
+
+例如，用 `upsert_mock` 创建 `GET /api/items`，设 `contentType` 为 `application/json`，把 `body` 填成 `{"items":[]}` 这段文本。随后用 `send_mock_request` 请求同一路径，或从本机用 `upsert_mock` 返回的 `url` 和 `authorization` 值发出 HTTP 请求。直接请求时把 `authorization` 填入 `Authorization` 请求头。Mock 使用独立的本机临时端口和令牌，停止 MCP 服务后当前规则随会话结束。
 
 ## 源码管理
 

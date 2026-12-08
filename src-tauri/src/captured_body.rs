@@ -143,10 +143,6 @@ impl CapturedBodies {
         result.map_err(|error| format!("无法读取正文：{error}"))
     }
 
-    pub fn discard(&self, id: u64) {
-        self.discard_many(&[id]);
-    }
-
     pub fn discard_many(&self, ids: &[u64]) {
         let mut bodies = self.bodies.lock().expect("captured bodies lock");
         for id in ids {

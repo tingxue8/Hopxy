@@ -8,6 +8,16 @@ on:
       - 'v[0-9]*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop installer to build
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows
+          - linux
 
 permissions:
   contents: read
@@ -16,27 +26,62 @@ concurrency:
   group: desktop-${{ github.ref }}
 
 jobs:
+  select-packages:
+    name: Select desktop packages
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.packages.outputs.matrix }}
+      extensions: ${{ steps.packages.outputs.extensions }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Select build matrix
+        id: packages
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG_REF: ${{ github.ref }}
+          REQUESTED_PLATFORM: ${{ inputs.platform }}
+          PACKAGES: >-
+            [
+              {"key":"macos", "runner":"macos-15", "platform":"macOS-universal",
+               "target":"universal-apple-darwin", "bundle":"dmg", "extension":"dmg"},
+              {"key":"windows", "runner":"windows-2022", "platform":"Windows-x64",
+               "target":"x86_64-pc-windows-msvc", "bundle":"nsis", "extension":"exe"},
+              {"key":"linux", "runner":"ubuntu-24.04", "platform":"Linux-x64",
+               "target":"x86_64-unknown-linux-gnu", "bundle":"deb", "extension":"deb"}
+            ]
+        run: |
+          platform=all
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            platform=${REQUESTED_PLATFORM:-all}
+          elif [[ "$EVENT_NAME" == push && "$REF_TYPE" == tag ]]; then
+            if [[ $(git cat-file -t "$TAG_REF") == tag ]]; then
+              selection=$(git for-each-ref --format='%(trailers:key=Packages,valueonly,unfold)' "$TAG_REF")
+              platform=${selection:-all}
+            fi
+          fi
+
+          matrix=$(jq -cer --arg platform "$platform" '
+            {include: map(select($platform == "all" or .key == $platform) | del(.key))}
+            | select(.include | length > 0)
+          ' <<< "$PACKAGES") || {
+            echo '::error::Choose all, macos, windows, or linux for the package platform.'
+            exit 1
+          }
+          extensions=$(jq -r '[.include[].extension] | join(" ")' <<< "$matrix")
+          printf 'matrix=%s\nextensions=%s\n' "$matrix" "$extensions" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.platform }}
+    needs: select-packages
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            platform: macOS-universal
-            target: universal-apple-darwin
-            bundle: dmg
-            extension: dmg
-          - runner: windows-2022
-            platform: Windows-x64
-            target: x86_64-pc-windows-msvc
-            bundle: nsis
-            extension: exe
-          - runner: ubuntu-24.04
-            platform: Linux-x64
-            target: x86_64-unknown-linux-gnu
-            bundle: deb
-            extension: deb
+      matrix: ${{ fromJSON(needs.select-packages.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -106,7 +151,7 @@ jobs:
 
   draft-release:
     name: Attach packages to release draft
-    needs: build
+    needs: [select-packages, build]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
@@ -117,16 +162,18 @@ jobs:
           pattern: Hopxy-*
           path: release-assets
           merge-multiple: true
-      - name: Attach all desktop installers
+      - name: Attach selected desktop installers
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          PACKAGE_EXTENSIONS: ${{ needs.select-packages.outputs.extensions }}
         run: |
           shopt -s nullglob
           assets=()
-          for extension in dmg exe deb; do
+          read -r -a extensions <<< "$PACKAGE_EXTENSIONS"
+          for extension in "${extensions[@]}"; do
             matches=(release-assets/*."$extension")
             if [[ "${#matches[@]}" -ne 1 ]]; then
               echo "::error::Expected one .$extension package for $RELEASE_TAG."

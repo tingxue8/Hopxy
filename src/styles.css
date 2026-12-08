@@ -666,6 +666,10 @@ svg { flex-shrink: 0; }
 .tool-dialog > .modal-inner > .tool-fields { margin-top: 12px; }
 .tool-fields .text-editor { resize: vertical; width: 100%; }
 .tool-fields label:has(select) select { width: 100%; }
+.mcp-settings { width: min(460px, calc(100% - 24px)); }
+.mcp-connection-field { display: flex; align-items: center; gap: 7px; }
+.mcp-connection-field input { flex: 1; min-width: 0; }
+.mcp-connection-field button { flex: none; }
 .external-proxy-fields { margin: 9px 0 0; padding: 0; min-width: 0; border: 0; }
 .external-proxy-fields p { margin: 0; }
 .external-proxy-option { display: flex; align-items: center; justify-content: space-between; min-height: 30px; font-size: 12px; }

@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     convert::Infallible,
     fs::File,
     future::Future,
@@ -54,6 +54,7 @@ use crate::mobile_certificate::CertificateDownload;
 use crate::tooling::{self, Breakpoint, Decision, RuntimeTools, ToolConfig, ToolKind, Waiters};
 
 pub const PORT: u16 = 8888;
+pub const CAPTURE_HISTORY_LIMIT: usize = 500;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +99,23 @@ pub struct Capture {
     tunnel: bool,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSummary {
+    id: u64,
+    host: String,
+    method: String,
+    protocol: &'static str,
+    status: Option<u16>,
+    started_at_ms: u64,
+    duration_ms: u64,
+    headers_ms: u64,
+    request_bytes: usize,
+    response_bytes: usize,
+    interrupted: bool,
+    tunnel: bool,
+}
+
 #[derive(Deserialize)]
 pub struct ApiRequest {
     method: String,
@@ -115,6 +133,7 @@ pub struct Shared {
     downloaded: AtomicU64,
     peers: Mutex<HashMap<u16, ClientPeer>>,
     bodies: CapturedBodies,
+    capture_history: Mutex<VecDeque<CaptureSummary>>,
     next_id: AtomicU64,
     hosts: RwLock<HashSet<String>>,
     tools: RwLock<Arc<RuntimeTools>>,
@@ -140,6 +159,7 @@ impl Shared {
             downloaded: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
             bodies: CapturedBodies::default(),
+            capture_history: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
             hosts: RwLock::new(HashSet::new()),
             tools: RwLock::new(Arc::new(
@@ -160,7 +180,10 @@ impl Shared {
     }
 
     pub fn clear_captures(&self) -> u64 {
+        let mut history = self.capture_history.lock().expect("capture history lock");
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        history.clear();
+        drop(history);
         self.bodies.retain_generation(generation);
         generation
     }
@@ -169,12 +192,34 @@ impl Shared {
         self.bodies.page(id, section, offset)
     }
 
-    pub fn discard_body(&self, id: u64) {
-        self.bodies.discard(id);
+    pub fn discard_captures(&self, ids: &[u64]) {
+        let removed: HashSet<_> = ids.iter().copied().collect();
+        self.capture_history
+            .lock()
+            .expect("capture history lock")
+            .retain(|entry| !removed.contains(&entry.id));
+        self.bodies.discard_many(ids);
     }
 
-    pub fn discard_bodies(&self, ids: &[u64]) {
-        self.bodies.discard_many(ids);
+    pub fn recent_captures(
+        &self,
+        host: Option<&str>,
+        status: Option<u16>,
+        limit: usize,
+    ) -> Vec<CaptureSummary> {
+        let host = host.map(normalize_host);
+        self.capture_history
+            .lock()
+            .expect("capture history lock")
+            .iter()
+            .rev()
+            .filter(|entry| {
+                host.as_ref().is_none_or(|host| entry.host == *host)
+                    && status.is_none_or(|status| entry.status == Some(status))
+            })
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     pub fn set_certificate_download(&self, download: Option<CertificateDownload>) {
@@ -318,11 +363,18 @@ impl Shared {
     }
 
     fn publish(&self, capture: Capture, generation: u64) {
-        if self.capturing.load(Ordering::Acquire)
-            && self.generation.load(Ordering::Acquire) == generation
+        let mut history = self.capture_history.lock().expect("capture history lock");
+        if !self.capturing.load(Ordering::Acquire)
+            || self.generation.load(Ordering::Acquire) != generation
         {
-            (self.publish)(capture, generation);
+            return;
         }
+        if history.len() == CAPTURE_HISTORY_LIMIT {
+            history.pop_front();
+        }
+        history.push_back(capture.summary());
+        drop(history);
+        (self.publish)(capture, generation);
     }
 }
 
@@ -1963,6 +2015,26 @@ fn disable_response_cache(headers: &mut HeaderMap) {
 }
 
 impl Capture {
+    fn summary(&self) -> CaptureSummary {
+        let host = self.host.parse::<HostAuthority>().ok();
+        CaptureSummary {
+            id: self.id,
+            host: host
+                .as_ref()
+                .map_or_else(String::new, |authority| normalize_host(authority.host())),
+            method: self.method.clone(),
+            protocol: self.protocol,
+            status: (self.status != 0).then_some(self.status),
+            started_at_ms: self.at,
+            duration_ms: self.total,
+            headers_ms: self.header_ms,
+            request_bytes: self.request_bytes,
+            response_bytes: self.bytes,
+            interrupted: self.interrupted,
+            tunnel: self.tunnel,
+        }
+    }
+
     fn set_status(&mut self, status: StatusCode, headers: &HeaderMap) {
         self.status = status.as_u16();
         self.status_reason = status.canonical_reason().unwrap_or_default().to_string();
@@ -2306,6 +2378,38 @@ mod tests {
         time::timeout,
     };
 
+    #[test]
+    fn capture_history_is_bounded_and_tracks_deletes_and_clears() {
+        let shared = Shared::new(|_, _| {});
+        shared.capturing.store(true, Ordering::Release);
+        let uri = "http://example.test/path?key=value".parse().unwrap();
+        let capture = || {
+            make_capture(
+                &shared,
+                &Method::GET,
+                &uri,
+                &HeaderMap::new(),
+                Version::HTTP_11,
+            )
+        };
+        for _ in 0..=CAPTURE_HISTORY_LIMIT {
+            shared.publish(capture(), 0);
+        }
+        let recent = shared.recent_captures(Some("Example.Test."), None, CAPTURE_HISTORY_LIMIT);
+        assert_eq!(recent.len(), CAPTURE_HISTORY_LIMIT);
+        assert_eq!(recent[0].id, CAPTURE_HISTORY_LIMIT as u64 + 1);
+        assert_eq!(recent.last().unwrap().id, 2);
+        assert!(shared.recent_captures(None, Some(200), 1).is_empty());
+        shared.discard_captures(&[recent[0].id]);
+        assert_eq!(shared.recent_captures(None, None, 1)[0].id, recent[1].id);
+
+        let current = shared.clear_captures();
+        shared.publish(capture(), 0);
+        assert!(shared.recent_captures(None, None, 1).is_empty());
+        shared.publish(capture(), current);
+        assert_eq!(shared.recent_captures(None, None, 1).len(), 1);
+    }
+
     async fn echo(mut connection: impl AsyncRead + AsyncWrite + Unpin) {
         let mut data = Vec::new();
         let mut buffer = [0; 1024];
@@ -2518,7 +2622,7 @@ mod tests {
         let mut ids = ids.into_iter();
         let deleted = [ids.next().unwrap(), ids.next().unwrap()];
         let kept = ids.next().unwrap();
-        shared.discard_bodies(&deleted);
+        shared.discard_captures(&deleted);
         for id in deleted {
             assert!(shared.body_page(id, Section::Request, 0).is_err());
             assert!(shared.body_page(id, Section::Response, 0).is_err());

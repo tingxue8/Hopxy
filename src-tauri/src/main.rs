@@ -6,6 +6,7 @@ mod captured_body;
 mod certificate;
 mod external_proxy;
 mod local_mapping;
+mod mcp;
 mod mobile_certificate;
 mod network;
 mod pac;
@@ -39,6 +40,7 @@ use tooling::{Breakpoint, Decision, Rule, RuntimeTools, ToolConfig, ToolKind};
 struct Desktop {
     network: Arc<Shared>,
     server: Mutex<Option<Server>>,
+    mcp: Mutex<Option<mcp::Server>>,
     proxy_enabled: AtomicBool,
     proxy_error: RwLock<Option<String>>,
     system_proxy: Arc<system_proxy::Manager>,
@@ -111,6 +113,46 @@ fn set_proxy_error(state: &Desktop, error: Option<String>) {
 #[tauri::command]
 async fn proxy_info(state: State<'_, Desktop>) -> Result<ProxyInfo, String> {
     Ok(info(&state).await)
+}
+
+#[tauri::command]
+async fn mcp_info(state: State<'_, Desktop>) -> Result<Option<mcp::ConnectionInfo>, String> {
+    Ok(state.mcp.lock().await.as_ref().and_then(mcp::Server::info))
+}
+
+#[tauri::command]
+async fn set_mcp(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    port: Option<u16>,
+) -> Result<Option<mcp::ConnectionInfo>, String> {
+    let mut server = state.mcp.lock().await;
+    match port {
+        Some(0) => return Err("请输入 1 到 65535 之间的端口。".into()),
+        Some(port) => {
+            if let Some(connection) = server.as_ref().and_then(mcp::Server::info) {
+                if connection.port == port {
+                    return Ok(Some(connection));
+                }
+                return Err("请停止 MCP 服务后再更改端口。".into());
+            }
+            *server = Some(
+                mcp::Server::start(state.network.clone(), port, move |draft| {
+                    let window = app.get_webview_window("main").ok_or("找不到主窗口。")?;
+                    window
+                        .emit("relay-mcp-request", draft)
+                        .map_err(|error| error.to_string())
+                })
+                .await?,
+            );
+        }
+        None => {
+            if let Some(previous) = server.take() {
+                previous.stop().await;
+            }
+        }
+    }
+    Ok(server.as_ref().and_then(mcp::Server::info))
 }
 
 #[tauri::command]
@@ -676,13 +718,8 @@ async fn capture_body_page(
 }
 
 #[tauri::command]
-fn discard_capture_body(state: State<'_, Desktop>, id: u64) {
-    state.network.discard_body(id);
-}
-
-#[tauri::command]
-fn discard_capture_bodies(state: State<'_, Desktop>, ids: Vec<u64>) {
-    state.network.discard_bodies(&ids);
+fn discard_captures(state: State<'_, Desktop>, ids: Vec<u64>) {
+    state.network.discard_captures(&ids);
 }
 
 #[tauri::command]
@@ -849,6 +886,7 @@ fn main() {
             app.manage(Desktop {
                 network: Arc::new(network),
                 server: Mutex::new(None),
+                mcp: Mutex::new(None),
                 proxy_enabled: AtomicBool::new(true),
                 proxy_error: RwLock::new(None),
                 system_proxy: Arc::new(system_proxy::Manager::default()),
@@ -946,6 +984,7 @@ fn main() {
                     .separator()
                     .text("tool-enabled", "启用／禁用工具…")
                     .text("tool-import", "导入／导出设置…")
+                    .text("tool-mcp", "MCP 服务…")
                     .item(
                         &SubmenuBuilder::new(app, "代理设置")
                             .text("tool-proxy", "监听设置…")
@@ -1077,12 +1116,13 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             proxy_info,
+            mcp_info,
+            set_mcp,
             set_capture,
             set_system_proxy,
             clear_captures,
             capture_body_page,
-            discard_capture_body,
-            discard_capture_bodies,
+            discard_captures,
             send_request,
             export_certificate,
             export_capture,

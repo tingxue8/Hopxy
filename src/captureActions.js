@@ -123,7 +123,8 @@ export async function copyCaptureText(text) {
     field.style.opacity = '0'
     field.value = text
     field.readOnly = true
-    document.body.append(field)
+    const scope = focused?.closest('dialog[open]') ?? document.body
+    scope.append(field)
     try {
       field.select()
       if (!document.execCommand('copy')) throw new Error('无法访问剪贴板。')

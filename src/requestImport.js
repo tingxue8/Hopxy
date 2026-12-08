@@ -35,6 +35,8 @@ function draft({ url, method = 'GET', name, headers = [], params = [], body = ''
   }
 }
 
+export { draft as requestDraft }
+
 function tokenizeCurl(source) {
   const tokens = []
   let word = ''

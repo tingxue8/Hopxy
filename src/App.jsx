@@ -15,6 +15,7 @@ import {
   copyCaptureText, downloadCapture, requestText, responseText, sslProxyEnabled,
 } from './captureActions.js'
 import Composer, { makeTab } from './Composer.jsx'
+import { requestDraft } from './requestImport.js'
 import CollectionImport from './CollectionImport.jsx'
 import { DemoToolsMenu, DesktopDialog } from './DesktopTools.jsx'
 import MobileCertificate from './MobileCertificate.jsx'
@@ -26,6 +27,7 @@ import ToolSettings, { ToolDialog, toolNames } from './ToolSettings.jsx'
 import TrafficColumnsDialog from './TrafficColumnsDialog.jsx'
 import { defaultTrafficColumns, toggleTrafficColumn } from './trafficColumns.js'
 import ExternalProxySettings, { defaultExternalProxy } from './ExternalProxySettings.jsx'
+import McpSettings from './McpSettings.jsx'
 import LocalMappingDialog from './LocalMapping.jsx'
 import CertificateSettings from './CertificateSettings.jsx'
 import BreakpointDialog from './BreakpointDialog.jsx'
@@ -223,6 +225,7 @@ export default function App() {
   const proxyState = useRef(proxy)
   const timers = useRef(new Map())
   const nativeAction = useRef(null)
+  const nativeRequest = useRef(null)
   const batchReplayBusy = useRef(false)
   const oldHttpsHosts = useRef(httpsHosts)
   const clearedGeneration = useRef(0)
@@ -319,6 +322,7 @@ export default function App() {
         }
       }),
       desktop.onAction((action) => { if (mounted) nativeAction.current?.(action) }),
+      desktop.onMcpRequest((request) => { if (mounted) nativeRequest.current?.(request) }),
       proxySubscription,
       desktop.onBreakpoint(({ id, breakpoint }) => {
         if (mounted) setBreakpoints((pending) => breakpoint ? [...pending, breakpoint] : pending.filter((hit) => hit.id !== id))
@@ -526,6 +530,15 @@ export default function App() {
     return tab
   }
 
+  nativeRequest.current = ({ method, url, headers, body }) => {
+    try {
+      newTab(requestDraft({ name: 'MCP 请求', method, url, headers: Object.entries(headers), body }))
+      setNotice('已打开 MCP 请求草稿。检查地址、请求头和正文后可发送。')
+    } catch (error) {
+      setNotice(errorMessage(error), true)
+    }
+  }
+
   function updateTab(id, patch) {
     setTabs((list) => list.map((tab) => tab.id === id ? { ...tab, ...patch } : tab))
   }
@@ -549,9 +562,7 @@ export default function App() {
 
   async function deleteRequests(entries) {
     const ids = new Set(entries.map((entry) => entry.id))
-    const stored = entries.filter((entry) => entry.requestBodyStored || entry.responseBodyStored).map((entry) => entry.id)
-    if (stored.length === 1) await desktop.discardBody(stored[0])
-    else if (stored.length) await desktop.discardBodies(stored)
+    if (isDesktop && ids.size) await desktop.discardCaptures([...ids])
     setEntries((list) => list.filter((entry) => !ids.has(entry.id)))
     setSelection((current) => ({
       ids: new Set([...current.ids].filter((id) => !ids.has(id))),
@@ -883,6 +894,7 @@ export default function App() {
     {toolMode === 'external' || toolMode === 'external-enable'
       ? <ExternalProxySettings key={toolMode} settings={tools.externalProxy ?? defaultExternalProxy}
         enableOnOpen={toolMode === 'external-enable'} onSave={saveExternal} onClose={closeDesktopDialog} />
+      : toolMode === 'mcp' ? <McpSettings onClose={closeDesktopDialog} />
       : toolMode === 'local' ? <LocalMappingDialog key={localMappingCapture?.id ?? 'local-mapping'} config={tools}
         capture={localMappingCapture} onSave={saveTools} onClose={closeDesktopDialog} />
       : toolMode === 'columns' ? <TrafficColumnsDialog entries={entries} config={tools} onSave={saveTrafficColumns} onClose={closeDesktopDialog} />
