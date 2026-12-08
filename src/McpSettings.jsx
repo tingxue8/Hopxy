@@ -50,7 +50,7 @@ export default function McpSettings({ onClose }) {
   return <ToolDialog title="MCP 服务" icon={Cable} className="mcp-settings" onClose={onClose} error={error}
     actions={<button className={connection ? 'outline-button' : 'primary-button'} type="submit" form="mcp-settings"
       disabled={!loaded || busy}>{connection ? '停止服务' : '启动服务'}</button>}>
-    <p>通过 Streamable HTTP 查询抓包、管理本地 Mock 和打开请求草稿。</p>
+    <p>通过 Streamable HTTP 读取抓包的请求和响应，包括标头和正文。也可管理本地 Mock 和打开调试草稿。</p>
     <form id="mcp-settings" className="tool-fields" onSubmit={toggleService} aria-busy={busy}>
       {!loaded ? <p role="status">{error ? '无法读取服务状态' : '正在读取服务状态…'}</p>
         : connection ? <>

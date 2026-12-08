@@ -72,6 +72,26 @@ pub(super) struct MockService {
 }
 
 impl MockService {
+    pub(super) fn response_message(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> Result<String, &'static str> {
+        method_and_path(method, path)?;
+        let key = (method.to_owned(), path.to_owned());
+        let routes = self.routes.lock().expect("mock routes lock");
+        let stub = routes
+            .get(&key)
+            .ok_or("No mock matches that method and path")?;
+        Ok(format!(
+            "HTTP/1.1 {} {}\nContent-Type: {}\n\n{}",
+            stub.status.as_u16(),
+            stub.status.canonical_reason().unwrap_or_default(),
+            stub.content_type,
+            String::from_utf8_lossy(&stub.body),
+        ))
+    }
+
     pub(super) async fn bind() -> Result<(TcpListener, Self), String> {
         let listener = TcpListener::bind(network::loopback(0))
             .await

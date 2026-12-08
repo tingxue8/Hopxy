@@ -23,7 +23,12 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use crate::network::{self, Shared};
+use crate::{
+    captured_body::Section,
+    local_mapping::{LocalMapping, MatchStyle, Source},
+    network::{self, Shared},
+    tooling::{self, Rule, ToolKind},
+};
 
 mod mock;
 
@@ -42,9 +47,16 @@ const VERSION_HEADER: &str = "mcp-protocol-version";
 const VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
 const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
 const LIST_CAPTURES: &str = "list_captures";
+const GET_CAPTURE: &str = "get_capture";
+const READ_CAPTURE_BODY: &str = "read_capture_body";
 const PREPARE_REQUEST: &str = "prepare_request";
+const PREPARE_REQUEST_MAPPING: &str = "prepare_request_mapping";
+const PREPARE_RESPONSE_BREAKPOINT: &str = "prepare_response_breakpoint";
 const DEFAULT_LIMIT: usize = 25;
 const MAX_LIMIT: usize = 100;
+const DEFAULT_BODY_PAGE: usize = 32 * 1024;
+const MAX_BODY_PAGE: usize = 64 * 1024;
+const MAX_RULE_URL: usize = 2048;
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 type HttpResponse = Response<Full<Bytes>>;
@@ -66,7 +78,7 @@ impl Server {
     pub async fn start(
         network: Arc<Shared>,
         port: u16,
-        open_draft: impl Fn(RequestDraft) -> Result<(), String> + Send + Sync + 'static,
+        open_draft: impl Fn(DesktopDraft) -> Result<(), String> + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(network::loopback(port))
             .await
@@ -163,7 +175,7 @@ struct Context {
     network: Arc<Shared>,
     access: Access,
     mocks: Arc<mock::MockService>,
-    open_draft: Box<dyn Fn(RequestDraft) -> Result<(), String> + Send + Sync>,
+    open_draft: Box<dyn Fn(DesktopDraft) -> Result<(), String> + Send + Sync>,
 }
 
 struct Access {
@@ -321,6 +333,8 @@ async fn rpc(message: Value, headers: &HeaderMap, context: &Context) -> HttpResp
         "ping" if !modern => json!({}),
         "tools/list" => {
             let mut tools = vec![capture_tool(), request_draft_tool()];
+            tools.extend(capture_detail_tools());
+            tools.extend(rule_tools());
             tools.extend(mock::tools());
             json!({"tools": tools})
         }
@@ -452,6 +466,46 @@ struct CaptureQuery {
     limit: Option<usize>,
 }
 
+fn capture_detail_tools() -> [Value; 2] {
+    let id = json!({"type": "integer", "minimum": 1, "description": "Capture ID returned by list_captures."});
+    let annotations = json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false});
+    [
+        json!({
+            "name": GET_CAPTURE,
+            "description": "Read one captured request and response, including the full URL, headers, timings and available body previews. Use read_capture_body to read a body in pages.",
+            "annotations": annotations,
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": id}}
+        }),
+        json!({
+            "name": READ_CAPTURE_BODY,
+            "description": "Read the recorded request or response body at a byte offset. Follow next until it reaches total. Binary pages are base64-encoded.",
+            "annotations": annotations,
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["id", "section"], "properties": {
+                "id": id,
+                "section": {"type": "string", "enum": ["request", "response"]},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_BODY_PAGE, "default": DEFAULT_BODY_PAGE, "description": "Maximum bytes per page."}
+            }}
+        }),
+    ]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureLookup {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureBodyQuery {
+    id: u64,
+    section: Section,
+    #[serde(default)]
+    offset: u64,
+    limit: Option<usize>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestDraft {
@@ -461,6 +515,27 @@ pub struct RequestDraft {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     body: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", content = "draft", rename_all = "snake_case")]
+pub enum DesktopDraft {
+    Request(RequestDraft),
+    Rule(Rule),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MappingDraft {
+    method: String,
+    url: String,
+    mock_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreakpointDraft {
+    url: String,
 }
 
 fn request_draft_tool() -> Value {
@@ -477,6 +552,29 @@ fn request_draft_tool() -> Value {
     })
 }
 
+fn rule_tools() -> [Value; 2] {
+    let url = json!({"type": "string", "maxLength": MAX_RULE_URL, "description": "Exact original HTTP or HTTPS URL, including any query string."});
+    let annotations = json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false});
+    [
+        json!({
+            "name": PREPARE_REQUEST_MAPPING,
+            "description": "Open a local mapping draft for the original request in Hopxy. The user reviews and saves it in the desktop editor.",
+            "annotations": annotations,
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["method", "url"], "properties": {
+                "method": {"type": "string", "enum": METHODS},
+                "url": url,
+                "mockPath": {"type": "string", "description": "Optional existing local mock path for the same method. Its response is copied into the draft."}
+            }}
+        }),
+        json!({
+            "name": PREPARE_RESPONSE_BREAKPOINT,
+            "description": "Open a response breakpoint draft for the original URL. The user reviews and saves it in Hopxy, then handles pauses in the desktop editor.",
+            "annotations": annotations,
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["url"], "properties": {"url": url}}
+        }),
+    ]
+}
+
 async fn call_tool(
     params: &Value,
     context: &Context,
@@ -490,7 +588,18 @@ async fn call_tool(
         .unwrap_or(&empty);
     let data = match params["name"].as_str() {
         Some(LIST_CAPTURES) => capture_data(arguments, &context.network)?,
-        Some(PREPARE_REQUEST) => open_request(arguments, &context.open_draft)?,
+        Some(GET_CAPTURE) => capture_detail(arguments, &context.network)?,
+        Some(READ_CAPTURE_BODY) => read_capture_body(arguments, context.network.clone()).await?,
+        Some(PREPARE_REQUEST) => {
+            show_draft(context, DesktopDraft::Request(request_draft(arguments)?))?
+        }
+        Some(PREPARE_REQUEST_MAPPING) => show_draft(
+            context,
+            DesktopDraft::Rule(mapping_draft(arguments, &context.mocks)?),
+        )?,
+        Some(PREPARE_RESPONSE_BREAKPOINT) => {
+            show_draft(context, DesktopDraft::Rule(breakpoint_draft(arguments)?))?
+        }
         Some(name) => context.mocks.call(name, arguments).await?,
         None => return Err("Unknown tool"),
     };
@@ -510,15 +619,12 @@ fn parse_arguments<T: serde::de::DeserializeOwned>(
     T::deserialize(Value::Object(arguments.clone())).map_err(|_| "Invalid tool arguments")
 }
 
-fn open_request(
-    arguments: &Arguments,
-    open_draft: &dyn Fn(RequestDraft) -> Result<(), String>,
-) -> Result<Value, &'static str> {
+fn request_draft(arguments: &Arguments) -> Result<RequestDraft, &'static str> {
     let mut draft: RequestDraft = parse_arguments(arguments)?;
     if !METHODS.contains(&draft.method.as_str()) {
         return Err("Unsupported HTTP method");
     }
-    draft.url = crate::tooling::http_uri(&draft.url)
+    draft.url = tooling::http_uri(&draft.url)
         .map_err(|_| "Expected an HTTP or HTTPS URL without credentials or a fragment")?
         .to_string();
     if draft.headers.iter().any(|(name, value)| {
@@ -527,8 +633,62 @@ fn open_request(
     }) {
         return Err("Invalid HTTP request header");
     }
-    open_draft(draft).map_err(|_| "Could not open the request editor")?;
-    Ok(json!({"state": "draft_opened"}))
+    Ok(draft)
+}
+
+fn rule_url(url: &str) -> Result<hudsucker::hyper::Uri, &'static str> {
+    let uri = tooling::http_uri(url).map_err(|_| "Expected an exact HTTP or HTTPS URL")?;
+    let pattern = uri.to_string();
+    if pattern.len() > MAX_RULE_URL || pattern.contains('*') {
+        return Err("Expected an exact URL without wildcards, up to 2048 bytes");
+    }
+    Ok(uri)
+}
+
+fn mapping_draft(arguments: &Arguments, mocks: &mock::MockService) -> Result<Rule, &'static str> {
+    let draft: MappingDraft = parse_arguments(arguments)?;
+    if !METHODS.contains(&draft.method.as_str()) {
+        return Err("Unsupported HTTP method");
+    }
+    let uri = rule_url(&draft.url)?;
+    let message = match draft.mock_path {
+        Some(path) => mocks.response_message(&draft.method, &path)?,
+        None => "HTTP/1.1 200 OK\nContent-Type: text/plain; charset=utf-8\n\n".into(),
+    };
+    Ok(Rule {
+        kind: ToolKind::Local,
+        enabled: true,
+        pattern: uri.to_string(),
+        local_mapping: Some(LocalMapping {
+            name: uri.path().to_owned(),
+            method: draft.method,
+            match_style: MatchStyle::Exact,
+            source: Source::Response,
+            message,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn breakpoint_draft(arguments: &Arguments) -> Result<Rule, &'static str> {
+    let draft: BreakpointDraft = parse_arguments(arguments)?;
+    Ok(Rule {
+        kind: ToolKind::Breakpoint,
+        enabled: true,
+        pattern: rule_url(&draft.url)?.to_string(),
+        stage: "response".into(),
+        ..Default::default()
+    })
+}
+
+fn show_draft(context: &Context, draft: DesktopDraft) -> Result<Value, &'static str> {
+    let state = match &draft {
+        DesktopDraft::Request(_) => "draft_opened",
+        DesktopDraft::Rule(_) => "draft_queued",
+    };
+    (context.open_draft)(draft).map_err(|_| "Could not open the desktop editor")?;
+    Ok(json!({"state": state}))
 }
 
 fn capture_data(arguments: &Arguments, network: &Shared) -> Result<Value, &'static str> {
@@ -553,6 +713,32 @@ fn capture_data(arguments: &Arguments, network: &Shared) -> Result<Value, &'stat
         "historyLimit": network::CAPTURE_HISTORY_LIMIT,
         "captures": network.recent_captures(query.host.as_deref(), query.status, limit),
     }))
+}
+
+fn capture_detail(arguments: &Arguments, network: &Shared) -> Result<Value, &'static str> {
+    let query: CaptureLookup = parse_arguments(arguments)?;
+    let capture = network
+        .capture_detail(query.id)
+        .ok_or("Capture is no longer in the recent history")?;
+    serde_json::to_value(capture.as_ref()).map_err(|_| "Could not serialize capture details")
+}
+
+async fn read_capture_body(
+    arguments: &Arguments,
+    network: Arc<Shared>,
+) -> Result<Value, &'static str> {
+    let query: CaptureBodyQuery = parse_arguments(arguments)?;
+    let limit = query.limit.unwrap_or(DEFAULT_BODY_PAGE);
+    if !(1..=MAX_BODY_PAGE).contains(&limit) {
+        return Err("Body page limit is out of range");
+    }
+    let page = tokio::task::spawn_blocking(move || {
+        network.capture_content_page(query.id, query.section, query.offset, limit)
+    })
+    .await
+    .map_err(|_| "Could not read the capture body")?
+    .map_err(|_| "The capture body could not be read or has been removed")?;
+    serde_json::to_value(page).map_err(|_| "Could not serialize the capture body")
 }
 
 fn rpc_error(status: StatusCode, id: &Value, code: i32, message: &str) -> HttpResponse {
@@ -714,7 +900,9 @@ mod tests {
             draft["result"]["structuredContent"]["state"],
             "draft_opened"
         );
-        let opened = received.try_recv().unwrap();
+        let DesktopDraft::Request(opened) = received.try_recv().unwrap() else {
+            panic!("expected a request draft");
+        };
         assert_eq!(opened.url, "https://example.test/api?q=test");
         assert_eq!(opened.headers["Content-Type"], "application/json");
         assert_eq!(opened.body, r#"{"item":1}"#);
@@ -725,6 +913,88 @@ mod tests {
             .send()
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn lists_and_prepares_mapping_and_response_breakpoint_drafts() {
+        let (drafts, mut received) = mpsc::unbounded_channel();
+        let network = Arc::new(Shared::new(|_, _| {}));
+        let server = Server::start(network.clone(), 0, move |draft| {
+            drafts.send(draft).map_err(|error| error.to_string())
+        })
+        .await
+        .unwrap();
+        let connection = server.info().unwrap();
+        let client = client();
+        let post_rpc = |method: &str, params: Value| {
+            post(&client, &connection)
+                .bearer_auth(&connection.token)
+                .body(
+                    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+                        .to_string(),
+                )
+        };
+        let call = |name: &str, arguments: Value| {
+            post_rpc("tools/call", json!({"name": name, "arguments": arguments}))
+        };
+        let listed = json_response(post_rpc("tools/list", json!({})).send().await.unwrap()).await;
+        let listed = listed["result"]["tools"].as_array().unwrap();
+        for name in [PREPARE_REQUEST_MAPPING, PREPARE_RESPONSE_BREAKPOINT] {
+            assert!(listed.iter().any(|tool| tool["name"] == name));
+        }
+
+        let mock_path = "/items";
+        let mock = json!({"method": "POST", "path": mock_path, "status": 201,
+            "contentType": "application/json", "body": r#"{"created":true}"#});
+        assert_eq!(
+            call("upsert_mock", mock).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        let original = "https://example.test/api/items?edition=1";
+        let draft = call(
+            PREPARE_REQUEST_MAPPING,
+            json!({"url": original, "method": "POST", "mockPath": mock_path}),
+        );
+        assert_eq!(
+            json_response(draft.send().await.unwrap()).await["result"]["structuredContent"]
+                ["state"],
+            "draft_queued"
+        );
+        let DesktopDraft::Rule(mapping) = received.try_recv().unwrap() else {
+            panic!("expected a mapping draft")
+        };
+        assert_eq!(mapping.kind, ToolKind::Local);
+        assert_eq!(mapping.pattern, original);
+        let config = mapping.local_mapping.unwrap();
+        assert_eq!(config.method, "POST");
+        assert_eq!(config.match_style, MatchStyle::Exact);
+        assert_eq!(config.source, Source::Response);
+        assert_eq!(
+            config.message,
+            "HTTP/1.1 201 Created\nContent-Type: application/json\n\n{\"created\":true}"
+        );
+
+        let breakpoint = call(PREPARE_RESPONSE_BREAKPOINT, json!({"url": original}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(breakpoint.status(), StatusCode::OK);
+        let DesktopDraft::Rule(breakpoint) = received.try_recv().unwrap() else {
+            panic!("expected a breakpoint draft")
+        };
+        assert_eq!(breakpoint.kind, ToolKind::Breakpoint);
+        assert_eq!(breakpoint.stage, "response");
+        assert_eq!(breakpoint.pattern, original);
+        let invalid = call(
+            PREPARE_RESPONSE_BREAKPOINT,
+            json!({"url": "https://example.test/*"}),
+        );
+        assert_eq!(
+            invalid.send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(received.try_recv().is_err());
+        assert!(network.tools().config.rules.is_empty());
     }
 
     #[tokio::test]
@@ -793,7 +1063,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streamable_http_discovers_tools_and_reads_real_proxy_summaries() {
+    async fn streamable_http_reads_real_proxy_summaries_and_full_capture_data() {
+        const REQUEST_BODY: &str = "private-input";
         let (signal, mut published) = mpsc::channel(1);
         let network = Arc::new(Shared::new(move |_, _| {
             let _ = signal.try_send(());
@@ -812,13 +1083,20 @@ mod tests {
             "http://{}/private-path?token=private-query",
             origin.local_addr().unwrap()
         );
+        let response_body = "private-output".repeat(6000);
+        let origin_body = response_body.clone();
         let origin_task = tokio::spawn(async move {
             let (mut socket, _) = origin.accept().await.unwrap();
             let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
                 request.push(socket.read_u8().await.unwrap());
             }
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nprivate-body").await.unwrap();
+            let mut received = [0; REQUEST_BODY.len()];
+            socket.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, REQUEST_BODY.as_bytes());
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Fixture: private-response-header\r\nConnection: close\r\n\r\n", origin_body.len());
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(origin_body.as_bytes()).await.unwrap();
         });
         let browser = reqwest::Client::builder()
             .proxy(reqwest::Proxy::all(format!("http://{}", proxy.address)).unwrap())
@@ -826,12 +1104,13 @@ mod tests {
             .build()
             .unwrap();
         let reply = browser
-            .get(url)
+            .post(&url)
             .header(header::AUTHORIZATION, "Bearer private-header")
+            .body(REQUEST_BODY)
             .send()
             .await
             .unwrap();
-        assert_eq!(reply.text().await.unwrap(), "private-body");
+        assert_eq!(reply.text().await.unwrap(), response_body);
         origin_task.await.unwrap();
         tokio::time::timeout(Duration::from_secs(3), published.recv())
             .await
@@ -900,10 +1179,69 @@ mod tests {
         let summary = &listed["result"]["structuredContent"]["captures"][0];
         assert_eq!(summary["host"], "127.0.0.1");
         assert_eq!(summary["status"], 200);
-        assert_eq!(summary["responseBytes"], 12);
+        assert_eq!(summary["responseBytes"], response_body.len());
         assert!(!listed.to_string().contains("private-"));
 
-        network.discard_captures(&[summary["id"].as_u64().unwrap()]);
+        let id = summary["id"].as_u64().unwrap();
+        let capture_call = |name: &str, arguments: Value| {
+            modern("tools/call", json!({"name": name, "arguments": arguments}))
+                .header("Mcp-Name", name)
+        };
+        let details = json_response(
+            capture_call(GET_CAPTURE, json!({"id": id}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let details = &details["result"]["structuredContent"];
+        assert_eq!(details["url"], url);
+        assert_eq!(details["method"], "POST");
+        assert!(details["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["authorization", "Bearer private-header"])));
+        assert!(details["responseHeaders"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["x-fixture", "private-response-header"])));
+        assert_eq!(details["requestBody"], REQUEST_BODY);
+        assert_eq!(details["responseBodyStored"], true);
+        assert!(details["headerMs"].is_number());
+
+        let page = |section: &str, offset: usize, limit: usize| {
+            capture_call(
+                READ_CAPTURE_BODY,
+                json!({"id": id, "section": section, "offset": offset, "limit": limit}),
+            )
+        };
+        let request_body = json_response(page("request", 0, 32).send().await.unwrap()).await;
+        let request_body = &request_body["result"]["structuredContent"];
+        assert_eq!(request_body["data"], REQUEST_BODY);
+        assert_eq!(request_body["next"], REQUEST_BODY.len());
+        let first = json_response(page("response", 0, 11).send().await.unwrap()).await;
+        let first = &first["result"]["structuredContent"];
+        assert_eq!(first["data"], &response_body[..11]);
+        assert_eq!(first["next"], 11);
+        assert_eq!(first["total"], response_body.len());
+        let last_offset = response_body.len() - 7;
+        let last = json_response(page("response", last_offset, 11).send().await.unwrap()).await;
+        let last = &last["result"]["structuredContent"];
+        assert_eq!(last["data"], &response_body[last_offset..]);
+        assert_eq!(last["next"], response_body.len());
+        network.discard_captures(&[id]);
+        assert_eq!(
+            capture_call(GET_CAPTURE, json!({"id": id}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            page("response", 0, 11).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
         let listed = json_response(
             call()
                 .header("Mcp-Name", LIST_CAPTURES)

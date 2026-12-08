@@ -244,8 +244,9 @@ function MappingEditor({ rule, folders, capturedNote, onSave, onClose }) {
   </ToolDialog>
 }
 
-export default function LocalMappingDialog({ config, capture, onSave, onClose }) {
-  const [editor, setEditor] = useState(() => capture ? { index: null, rule: seedRule(capture), fromCapture: true } : null)
+export default function LocalMappingDialog({ config, capture, draftRule, onSave, onClose }) {
+  const [editor, setEditor] = useState(() => draftRule ? { index: null, rule: draftRule }
+    : capture ? { index: null, rule: seedRule(capture), fromCapture: true } : null)
   const [selected, setSelected] = useState(null)
   const [query, setQuery] = useState('')
   const [folderFilter, setFolderFilter] = useState('')
@@ -299,14 +300,17 @@ export default function LocalMappingDialog({ config, capture, onSave, onClose })
 
   if (editor) return <MappingEditor key={editor.index ?? 'new'} rule={editor.rule} folders={folders}
     capturedNote={editor.fromCapture ? capture?.bodyNote : ''}
-    onClose={() => editor.fromCapture ? onClose() : setEditor(null)}
+    onClose={() => draftRule || editor.fromCapture ? onClose() : setEditor(null)}
     onSave={async (rule) => {
       const rules = [...config.rules]
       const index = editor.index ?? rules.length
       rules[index] = rule
       await onSave({ ...config, rules })
-      setSelected(index)
-      setEditor(null)
+      if (draftRule) onClose()
+      else {
+        setSelected(index)
+        setEditor(null)
+      }
     }} />
 
   const newRule = () => setEditor({ index: null, rule: seedRule(null, folderFilter) })

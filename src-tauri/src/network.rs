@@ -116,6 +116,11 @@ pub struct CaptureSummary {
     tunnel: bool,
 }
 
+struct CaptureRecord {
+    summary: CaptureSummary,
+    capture: Arc<Capture>,
+}
+
 #[derive(Deserialize)]
 pub struct ApiRequest {
     method: String,
@@ -133,14 +138,14 @@ pub struct Shared {
     downloaded: AtomicU64,
     peers: Mutex<HashMap<u16, ClientPeer>>,
     bodies: CapturedBodies,
-    capture_history: Mutex<VecDeque<CaptureSummary>>,
+    capture_history: Mutex<VecDeque<CaptureRecord>>,
     next_id: AtomicU64,
     hosts: RwLock<HashSet<String>>,
     tools: RwLock<Arc<RuntimeTools>>,
     certificate_download: RwLock<Option<CertificateDownload>>,
     waiters: Mutex<Waiters>,
     publish_breakpoint: Box<dyn Fn(Option<Breakpoint>, u64) + Send + Sync>,
-    publish: Box<dyn Fn(Capture, u64) + Send + Sync>,
+    publish: Box<dyn Fn(Arc<Capture>, u64) + Send + Sync>,
 }
 
 #[derive(Serialize)]
@@ -150,7 +155,7 @@ pub struct NetworkSnapshot {
 }
 
 impl Shared {
-    pub fn new(publish: impl Fn(Capture, u64) + Send + Sync + 'static) -> Self {
+    pub fn new(publish: impl Fn(Arc<Capture>, u64) + Send + Sync + 'static) -> Self {
         Self {
             capturing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -192,12 +197,69 @@ impl Shared {
         self.bodies.page(id, section, offset)
     }
 
+    pub fn capture_detail(&self, id: u64) -> Option<Arc<Capture>> {
+        self.capture_history
+            .lock()
+            .expect("capture history lock")
+            .iter()
+            .find(|entry| entry.summary.id == id)
+            .map(|entry| Arc::clone(&entry.capture))
+    }
+
+    pub fn capture_content_page(
+        &self,
+        id: u64,
+        section: Section,
+        offset: u64,
+        limit: usize,
+    ) -> Result<BodyPage, String> {
+        let capture = self
+            .capture_detail(id)
+            .ok_or("此条抓包已从近期记录中移除。")?;
+        let (stored, text, encoded, note) = match section {
+            Section::Request => (
+                capture.request_body_stored,
+                capture.request_body.as_str(),
+                None,
+                &capture.request_body_note,
+            ),
+            Section::Response => (
+                capture.response_body_stored,
+                capture.response_raw.as_deref().unwrap_or(&capture.body),
+                capture.response_preview_base64.as_deref(),
+                &capture.body_note,
+            ),
+        };
+        if stored {
+            self.bodies.page_with_limit(id, section, offset, limit)
+        } else if let Some(encoded) = encoded {
+            let bytes = STANDARD
+                .decode(encoded)
+                .map_err(|error| error.to_string())?;
+            Ok(BodyPage::from_bytes(
+                &bytes,
+                offset,
+                limit,
+                note.clone(),
+                true,
+            ))
+        } else {
+            Ok(BodyPage::from_bytes(
+                text.as_bytes(),
+                offset,
+                limit,
+                note.clone(),
+                false,
+            ))
+        }
+    }
+
     pub fn discard_captures(&self, ids: &[u64]) {
         let removed: HashSet<_> = ids.iter().copied().collect();
         self.capture_history
             .lock()
             .expect("capture history lock")
-            .retain(|entry| !removed.contains(&entry.id));
+            .retain(|entry| !removed.contains(&entry.summary.id));
         self.bodies.discard_many(ids);
     }
 
@@ -213,6 +275,7 @@ impl Shared {
             .expect("capture history lock")
             .iter()
             .rev()
+            .map(|entry| &entry.summary)
             .filter(|entry| {
                 host.as_ref().is_none_or(|host| entry.host == *host)
                     && status.is_none_or(|status| entry.status == Some(status))
@@ -372,7 +435,11 @@ impl Shared {
         if history.len() == CAPTURE_HISTORY_LIMIT {
             history.pop_front();
         }
-        history.push_back(capture.summary());
+        let capture = Arc::new(capture);
+        history.push_back(CaptureRecord {
+            summary: capture.summary(),
+            capture: Arc::clone(&capture),
+        });
         drop(history);
         (self.publish)(capture, generation);
     }
@@ -3341,9 +3408,9 @@ mod tests {
         assert_eq!(capture.status, 201);
 
         let edited = ApiRequest {
-            method: capture.method,
+            method: capture.method.clone(),
             url: target.replace("attempt=1", "attempt=2"),
-            headers: capture.headers,
+            headers: capture.headers.clone(),
             body: "edited request".into(),
             rewritten: false,
         };

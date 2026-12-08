@@ -74,7 +74,9 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 
 在桌面版打开「工具 → MCP 服务…」，选择本机端口（默认 `8765`）并点击「启动服务」。在同一台电脑的 MCP 客户端选择 Streamable HTTP，填入弹窗里的服务地址 `http://127.0.0.1:8765/mcp`，并添加 `Authorization: Bearer <访问令牌>` 请求头。请让客户端直连本机地址。服务默认关闭，每次启动都会生成新的令牌。
 
-`list_captures` 按完成时间倒序查询当前会话最近 500 条抓包摘要。可按 `host`（域名或 IP，不含端口）和 `status`（HTTP 状态码）筛选，`limit` 默认 25，最多 100。摘要包含请求方法、域名、状态码、耗时和字节数。请求地址、请求头、响应头和正文留在 Hopxy。删除或清空抓包会同步更新查询结果。 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+`list_captures` 按完成时间倒序查询当前会话最近 500 条抓包摘要。可按 `host`（域名或 IP，不含端口）和 `status`（HTTP 状态码）筛选，`limit` 默认 25，最多 100。删除或清空抓包会同步更新查询结果。 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+`get_capture` 按摘要中的 `id` 读取完整 URL、请求和响应标头、耗时、正文预览和已解析的数据。`read_capture_body` 按 `id` 和 `section`（`request` 或 `response`）读取已保存的正文。首次从 `offset: 0` 开始，直到 `next` 等于 `total`。`binary` 为 `true` 时，`data` 是 Base64。HTTPS 的标头和正文需要先启用该主机的解密。
 
 ### 本地 Mock 和发起请求
 
@@ -84,6 +86,8 @@ CI=true APPLE_SIGNING_IDENTITY=- npm run tauri -- build --target universal-apple
 | `list_mocks` / `delete_mock` | 查看当前会话的 Mock 地址和规则，或按 `method`、`path` 删除规则。 |
 | `send_mock_request` | 按 `method` 和 `path` 实际请求 Hopxy 的本地 Mock，返回状态码、内容类型、正文和耗时。 |
 | `prepare_request` | 提供 `method` 和完整的 HTTP 或 HTTPS `url`，可选填 `headers` 对象及 `body` 文本。Hopxy 会打开请求草稿，检查后点击「发送」即可发起真实请求。 |
+| `prepare_request_mapping` | 提供原请求的 `method` 和完整 `url`，打开精确匹配的本地映射草稿。可用 `mockPath` 复制同一方法下已有 Mock 的响应，检查并保存后启用映射。 |
+| `prepare_response_breakpoint` | 提供原请求的完整 `url`，打开「响应」阶段的断点草稿。检查并保存后，命中的响应会在 Hopxy 中暂停。 |
 
 例如，用 `upsert_mock` 创建 `GET /api/items`，设 `contentType` 为 `application/json`，把 `body` 填成 `{"items":[]}` 这段文本。随后用 `send_mock_request` 请求同一路径，或从本机用 `upsert_mock` 返回的 `url` 和 `authorization` 值发出 HTTP 请求。直接请求时把 `authorization` 填入 `Authorization` 请求头。Mock 使用独立的本机临时端口和令牌，停止 MCP 服务后当前规则随会话结束。
 

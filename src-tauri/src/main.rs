@@ -140,7 +140,7 @@ async fn set_mcp(
                 mcp::Server::start(state.network.clone(), port, move |draft| {
                     let window = app.get_webview_window("main").ok_or("找不到主窗口。")?;
                     window
-                        .emit("relay-mcp-request", draft)
+                        .emit("relay-mcp-draft", draft)
                         .map_err(|error| error.to_string())
                 })
                 .await?,
@@ -821,8 +821,8 @@ async fn export_capture(
 }
 
 #[derive(Clone, Serialize)]
-struct CaptureEvent {
-    capture: Capture,
+struct CaptureEvent<'a> {
+    capture: &'a Capture,
     generation: u64,
 }
 
@@ -868,7 +868,7 @@ fn main() {
                     "main",
                     "relay-capture",
                     CaptureEvent {
-                        capture,
+                        capture: &capture,
                         generation,
                     },
                 );

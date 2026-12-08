@@ -205,6 +205,7 @@ export default function App() {
   const [tools, setTools] = useState(() => isDesktop ? defaultTools : { ...defaultTools, ...demoProxy, ...browserColumns })
   const [savingColumns, setSavingColumns] = useState(false)
   const [breakpoints, setBreakpoints] = useState([])
+  const [mcpRuleDrafts, setMcpRuleDrafts] = useState([])
   const [environments, setEnvironments] = useStored('environments', isDesktop ? initialEnvironments.filter(({ id }) => id === 'local').map((item) => ({
     ...item, rows: [{ ...item.rows[0], value: 'http://127.0.0.1:3000' }],
   })) : initialEnvironments)
@@ -225,7 +226,7 @@ export default function App() {
   const proxyState = useRef(proxy)
   const timers = useRef(new Map())
   const nativeAction = useRef(null)
-  const nativeRequest = useRef(null)
+  const nativeDraft = useRef(null)
   const batchReplayBusy = useRef(false)
   const oldHttpsHosts = useRef(httpsHosts)
   const clearedGeneration = useRef(0)
@@ -322,7 +323,7 @@ export default function App() {
         }
       }),
       desktop.onAction((action) => { if (mounted) nativeAction.current?.(action) }),
-      desktop.onMcpRequest((request) => { if (mounted) nativeRequest.current?.(request) }),
+      desktop.onMcpDraft((draft) => { if (mounted) nativeDraft.current?.(draft) }),
       proxySubscription,
       desktop.onBreakpoint(({ id, breakpoint }) => {
         if (mounted) setBreakpoints((pending) => breakpoint ? [...pending, breakpoint] : pending.filter((hit) => hit.id !== id))
@@ -338,6 +339,12 @@ export default function App() {
       for (const subscription of subscriptions) subscription.then((unlisten) => unlisten()).catch(() => {})
     }
   }, [])
+
+  useEffect(() => {
+    if (mcpRuleDrafts.length && !desktopDialog && !modal && importSource === null && !noteEntry && !breakpoints.length) {
+      setDesktopDialog('mcp-rule')
+    }
+  }, [mcpRuleDrafts, desktopDialog, modal, importSource, noteEntry, breakpoints])
   useEffect(() => {
     if (!notice) return undefined
     const timeout = setTimeout(() => setNotification((current) => current === notice ? null : current), notice.placement === 'proxy' ? 1600 : 2600)
@@ -530,7 +537,13 @@ export default function App() {
     return tab
   }
 
-  nativeRequest.current = ({ method, url, headers, body }) => {
+  nativeDraft.current = ({ kind, draft }) => {
+    if (kind === 'rule') {
+      const id = newId()
+      setMcpRuleDrafts((drafts) => [...drafts, { id, rule: draft }])
+      return
+    }
+    const { method, url, headers, body } = draft
     try {
       newTab(requestDraft({ name: 'MCP 请求', method, url, headers: Object.entries(headers), body }))
       setNotice('已打开 MCP 请求草稿。检查地址、请求头和正文后可发送。')
@@ -790,8 +803,14 @@ export default function App() {
   const mobilePlatform = { 'mobile-ios': 'iOS', 'mobile-android': 'Android' }[desktopDialog]
   const certificateMode = desktopDialog === 'install-certificate' ? 'system'
     : desktopDialog?.startsWith('cert-') ? desktopDialog.slice(5) : null
-  const toolMode = desktopDialog?.startsWith('tool-') ? desktopDialog.slice(5) : null
-  const closeDesktopDialog = () => { setSuggestedPattern(''); setLocalMappingCapture(null); setDesktopDialog(null) }
+  const mcpRule = desktopDialog === 'mcp-rule' ? mcpRuleDrafts[0] : null
+  const toolMode = mcpRule?.rule.kind ?? (desktopDialog?.startsWith('tool-') ? desktopDialog.slice(5) : null)
+  const closeDesktopDialog = () => {
+    if (mcpRule) setMcpRuleDrafts((drafts) => drafts.slice(1))
+    setSuggestedPattern('')
+    setLocalMappingCapture(null)
+    setDesktopDialog(null)
+  }
   return <div className={`app-shell${view === 'traffic' ? ' has-filters' : ''}${macTitlebar ? ' mac-titlebar' : ''}`}>
     <SelectedTimestampMenu />
     <header className="titlebar" aria-label="工具栏" data-tauri-drag-region={isDesktop ? 'deep' : undefined}>
@@ -895,11 +914,11 @@ export default function App() {
       ? <ExternalProxySettings key={toolMode} settings={tools.externalProxy ?? defaultExternalProxy}
         enableOnOpen={toolMode === 'external-enable'} onSave={saveExternal} onClose={closeDesktopDialog} />
       : toolMode === 'mcp' ? <McpSettings onClose={closeDesktopDialog} />
-      : toolMode === 'local' ? <LocalMappingDialog key={localMappingCapture?.id ?? 'local-mapping'} config={tools}
-        capture={localMappingCapture} onSave={saveTools} onClose={closeDesktopDialog} />
+      : toolMode === 'local' ? <LocalMappingDialog key={mcpRule?.id ?? localMappingCapture?.id ?? 'local-mapping'} config={tools}
+        capture={localMappingCapture} draftRule={mcpRule?.rule} onSave={saveTools} onClose={closeDesktopDialog} />
       : toolMode === 'columns' ? <TrafficColumnsDialog entries={entries} config={tools} onSave={saveTrafficColumns} onClose={closeDesktopDialog} />
-      : toolMode && <ToolSettings key={toolMode} mode={toolMode} config={tools}
-        suggestedPattern={suggestedPattern} onSave={saveTools} onClose={closeDesktopDialog} />}
+      : toolMode && <ToolSettings key={mcpRule?.id ?? toolMode} mode={toolMode} config={tools}
+        suggestedPattern={suggestedPattern} draftRule={mcpRule?.rule} onSave={saveTools} onClose={closeDesktopDialog} />}
     {noteEntry && <CaptureNote entry={noteEntry} onClose={() => setNoteEntry(null)} onSave={(note) => {
       updateCapture(noteEntry.id, { note })
       setNoteEntry(null)

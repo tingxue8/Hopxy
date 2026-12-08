@@ -166,10 +166,12 @@ function exportConfig(config) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export default function ToolSettings({ mode, config, suggestedPattern, onSave, onClose }) {
-  const [draft, setDraft] = useState(() => suggestedPattern && Object.hasOwn(toolNames, mode)
-    ? { ...config, rules: [...config.rules, { ...initialRule(mode), pattern: suggestedPattern }] }
-    : config)
+export default function ToolSettings({ mode, config, suggestedPattern, draftRule, onSave, onClose }) {
+  const [draft, setDraft] = useState(() => {
+    const rule = draftRule ?? (suggestedPattern && Object.hasOwn(toolNames, mode)
+      ? { ...initialRule(mode), pattern: suggestedPattern } : null)
+    return rule ? { ...config, rules: [...config.rules, rule] } : config
+  })
   const [error, setError] = useState('')
   const [importName, setImportName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -178,7 +180,7 @@ export default function ToolSettings({ mode, config, suggestedPattern, onSave, o
   const nextKey = useRef(1)
   const change = (field, value) => setDraft((current) => ({ ...current, [field]: value }))
   const ruleMode = Object.hasOwn(toolNames, mode)
-  const title = toolNames[mode] ?? settingsNames[mode]
+  const title = draftRule?.kind === 'breakpoint' ? '响应断点' : toolNames[mode] ?? settingsNames[mode]
   const close = () => { if (!busy) onClose() }
   function alterRule(index, patch) {
     const next = { ...draft.rules[index], ...patch }

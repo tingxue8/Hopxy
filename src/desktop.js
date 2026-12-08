@@ -37,7 +37,7 @@ export const desktop = {
   syncRootName: (change) => invoke('sync_root_certificate_name', { change }),
   onCapture: (handler) => listen('relay-capture', ({ payload }) => handler(normalizeCapture(payload.capture), payload.generation)),
   onAction: (handler) => listen('relay-action', ({ payload }) => handler(payload)),
-  onMcpRequest: (handler) => listen('relay-mcp-request', ({ payload }) => handler(payload)),
+  onMcpDraft: (handler) => listen('relay-mcp-draft', ({ payload }) => handler(payload)),
   onProxyInfo: (handler) => listen('relay-proxy-info', ({ payload }) => handler(payload)),
   onBreakpoint: (handler) => listen('relay-breakpoint', ({ payload }) => handler(payload)),
   onToolError: (handler) => listen('relay-tool-error', ({ payload }) => handler(payload)),
