@@ -1,6 +1,6 @@
 [package]
 name = "relay-desktop"
-version = "0.2.3"
+version = "1.0.0"
 description = "Hopxy network workbench"
 edition = "2021"
 rust-version = "1.95"
