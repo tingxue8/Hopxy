@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { desktop } from './desktop.js'
 import { IconButton } from './shared.jsx'
@@ -47,6 +47,41 @@ export function BodyPageBar({ view }) {
     <IconButton icon={ChevronLeft} label="正文上一段" size={13} disabled={!view.previous} onClick={view.previous ?? undefined} />
     <IconButton icon={ChevronRight} label="正文下一段" size={13} disabled={!view.next} onClick={view.next ?? undefined} />
   </div>
+}
+
+export function useStoredResponseMatches(entries, keyword) {
+  const [result, setResult] = useState(null)
+  const work = useRef(null)
+  const current = result?.keyword === keyword ? result : null
+  const remaining = useMemo(() => keyword ? entries
+    .filter(({ id, responseBodyStored }) => responseBodyStored && !current?.checked.has(id))
+    .map(({ id }) => id) : [], [current, entries, keyword])
+
+  useEffect(() => () => {
+    clearTimeout(work.current?.timer)
+    work.current = null
+  }, [keyword])
+
+  useEffect(() => {
+    if (!remaining.length || current?.error || work.current) return
+    const ids = remaining.slice(0, 16)
+    const job = { timer: setTimeout(async () => {
+      let next
+      try {
+        const matches = await desktop.searchResponseBodies(ids, keyword)
+        next = { keyword, checked: new Set([...(current?.checked ?? []), ...ids]),
+          matches: new Set([...(current?.matches ?? []), ...matches]) }
+      } catch (error) {
+        next = { keyword, checked: current?.checked ?? new Set(), matches: current?.matches, error: String(error) }
+      }
+      if (work.current !== job) return
+      work.current = null
+      setResult(next)
+    }, current ? 0 : 140) }
+    work.current = job
+  }, [current, keyword, remaining])
+
+  return { matches: current?.matches, pending: !current?.error && remaining.length > 0, error: current?.error }
 }
 
 export async function storedCaptureText(capture, section, signal) {

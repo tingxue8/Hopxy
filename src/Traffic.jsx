@@ -11,6 +11,7 @@ import CaptureMenu, { CaptureBatchMenu, ContextMenu } from './CaptureMenu.jsx'
 import CaptureInspector from './CaptureInspector.jsx'
 import TrafficSidebar, { clientAddress, clientNickname } from './TrafficSidebar.jsx'
 import { canReplayCapture, captureHostname, captureKey, responseText, sslProxyEnabled } from './captureActions.js'
+import { useStoredResponseMatches } from './StoredCaptureBody.jsx'
 
 import { fixedTrafficColumns, headerColumnValue, isHeaderColumnEnabled, isVisibleTrafficColumn, trafficColumns } from './trafficColumns.js'
 
@@ -33,7 +34,7 @@ function CaptureDetailUrl({ url }) {
 }
 
 export default function Traffic({
-  entries, query, selection, setSelection, scope, setScope, nicknames, onRename, filters, compiled, layout = 'stacked', onOpenSaved, savedCount,
+  entries, query, responseKeyword, selection, setSelection, scope, setScope, nicknames, onRename, filters, compiled, layout = 'stacked', onOpenSaved, savedCount,
   onReplay, onRestore, onResetFilters, onSelectRequest, liveAddress, localAddress, columnKeys, headerColumns, previewers, onColumns, onToggleColumn, savingColumns,
   systemProxy, sslHosts = [], onInspectHost, onCaptureAction, onBatchAction, pinnedRequests = [], onOpenPin, onUnpin,
   pinnedClients = [], onToggleClientPin, onSaveRequest, onPinRequest,
@@ -61,10 +62,14 @@ export default function Traffic({
   }
   const fixedUrl = Number.isFinite(columnWidths?.url) || columnDrag?.key === 'url'
   const minimumWidth = columns.reduce((width, [key, , fallback, header]) => width + columnSize(key, fallback, header), 0)
+  const { matches: storedMatches, pending: bodySearchPending, error: bodySearchError } = useStoredResponseMatches(entries, responseKeyword)
+  const responsePattern = useMemo(() => responseKeyword
+    ? new RegExp(responseKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : null, [responseKeyword])
 
   const filtered = useMemo(() => {
     const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
     return entries.filter((entry) => {
+      if (responsePattern && !(entry.responseBodyStored ? storedMatches?.has(entry.id) : responsePattern.test(responseText(entry)))) return false
       const client = clientAddress(entry)
       const searchable = [entry.url, client, clientNickname(client, nicknames), entry.application?.name,
         entry.method, entry.status, entry.protocol, entry.note].join(' ').toLowerCase()
@@ -94,7 +99,7 @@ export default function Traffic({
       }
       return (typeof a === 'number' ? a - b : a.localeCompare(b)) * direction
     })
-  }, [entries, scope, nicknames, protocol, format, statuses, compiled, query, sortKey, direction, customColumns])
+  }, [entries, scope, nicknames, protocol, format, statuses, compiled, query, responsePattern, storedMatches, sortKey, direction, customColumns])
   const selectedRows = filtered.filter((entry) => selection.ids.has(entry.id))
   const selected = selectedRows.length === 1 ? selectedRows[0] : null
   const inspectable = selected?.tunnel && onInspectHost ? captureHostname(selected) : ''
@@ -283,7 +288,7 @@ export default function Traffic({
             <IconButton icon={Trash2} label="删除选中请求" size={13} onClick={deleteSelected} />
             <IconButton icon={X} label="取消选择" size={13} onClick={closeDetails} />
           </div>}
-          <div className="table-scroll">
+          <div className="table-scroll" aria-busy={bodySearchPending || undefined}>
             <table className={`traffic-table${columnDrag ? ' column-resizing' : ''}`} style={{ width: fixedUrl ? minimumWidth : '100%', minWidth: minimumWidth }} ref={table} onKeyDown={tableKeys}>
               <colgroup>{columns.map(([key, , width, header]) => <col key={key}
                 style={key === 'url' && !fixedUrl ? undefined : { width: columnSize(key, width, header) }} />)}</colgroup>
@@ -356,7 +361,9 @@ export default function Traffic({
               </tr>)}</tbody>
             </table>
             {!filtered.length && <Empty icon={entries.length ? ListFilter : Activity}
-              title={entries.length ? '没有符合筛选条件的请求' : '暂无抓包记录'}>
+              title={bodySearchPending ? '正在搜索响应正文…' : bodySearchError ? '无法搜索完整响应正文'
+                : !entries.length ? '暂无抓包记录' : responseKeyword ? '没有匹配的响应正文' : '没有符合筛选条件的请求'}>
+              {bodySearchError && <p role="alert">{bodySearchError}</p>}
               {entries.length
                 ? <button type="button" className="outline-button" onClick={onResetFilters}>重置筛选</button>
                 : systemProxy ? <p>打开浏览器或刷新页面，查看经过 Hopxy 的请求。</p>

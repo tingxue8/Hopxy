@@ -14,6 +14,7 @@ export const desktop = {
   setSystemProxy: (enabled) => invoke('set_system_proxy', { enabled }),
   clear: () => invoke('clear_captures'),
   bodyPage: (id, section, offset) => invoke('capture_body_page', { id, section, offset }),
+  searchResponseBodies: (ids, keyword) => invoke('search_response_bodies', { ids, keyword }),
   discardCaptures: (ids) => invoke('discard_captures', { ids }),
   send: (request) => invoke('send_request', { request }).then(normalizeCapture),
   exportCertificate: () => invoke('export_certificate'),

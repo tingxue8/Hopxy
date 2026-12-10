@@ -710,6 +710,18 @@ async fn capture_body_page(
 }
 
 #[tauri::command]
+async fn search_response_bodies(
+    state: State<'_, Desktop>,
+    ids: Vec<u64>,
+    keyword: String,
+) -> Result<Vec<u64>, String> {
+    let network = Arc::clone(&state.network);
+    tokio::task::spawn_blocking(move || network.matching_response_bodies(&ids, &keyword))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn discard_captures(state: State<'_, Desktop>, ids: Vec<u64>) {
     state.network.discard_captures(&ids);
 }
@@ -1125,6 +1137,7 @@ fn main() {
             set_system_proxy,
             clear_captures,
             capture_body_page,
+            search_response_bodies,
             discard_captures,
             send_request,
             export_certificate,

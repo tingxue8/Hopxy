@@ -9,6 +9,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::body_preview;
@@ -122,6 +123,30 @@ impl StoredBody {
             !self.decoding_note.is_empty(),
         ))
     }
+
+    fn contains_text(&mut self, pattern: &Regex, overlap: usize) -> io::Result<bool> {
+        let mut offset = 0;
+        let mut text = String::new();
+        loop {
+            let page = self.page(offset, PAGE_BYTES)?;
+            if page.binary {
+                return Ok(false);
+            }
+            text.push_str(&page.data);
+            if pattern.is_match(&text) {
+                return Ok(true);
+            }
+            if page.next >= page.total {
+                return Ok(false);
+            }
+            offset = page.next;
+            let mut tail = text.len().saturating_sub(overlap);
+            while !text.is_char_boundary(tail) {
+                tail -= 1;
+            }
+            text.drain(..tail);
+        }
+    }
 }
 
 type BodyIndex = HashMap<(u64, Section), (u64, Arc<Mutex<StoredBody>>)>;
@@ -179,6 +204,41 @@ impl CapturedBodies {
         result.map_err(|error| format!("无法读取正文：{error}"))
     }
 
+    pub fn matching_responses(&self, ids: &[u64], keyword: &str) -> Result<Vec<u64>, String> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = RegexBuilder::new(&regex::escape(keyword))
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| format!("无法搜索响应正文：{error}"))?;
+        // A case-insensitive match can use up to four UTF-8 bytes per character.
+        let overlap = keyword.chars().count().saturating_mul(4);
+        let responses: Vec<_> = {
+            let bodies = self.bodies.lock().expect("captured bodies lock");
+            ids.iter()
+                .filter_map(|&id| {
+                    bodies
+                        .get(&(id, Section::Response))
+                        .map(|(_, body)| (id, Arc::clone(body)))
+                })
+                .collect()
+        };
+        let mut matches = Vec::new();
+        for (id, body) in responses {
+            if body
+                .lock()
+                .expect("captured body lock")
+                .contains_text(&pattern, overlap)
+                .map_err(|error| format!("无法读取响应正文：{error}"))?
+            {
+                matches.push(id);
+            }
+        }
+        Ok(matches)
+    }
+
     pub fn discard_many(&self, ids: &[u64]) {
         let mut bodies = self.bodies.lock().expect("captured bodies lock");
         for id in ids {
@@ -204,6 +264,54 @@ pub fn store_prefix(bytes: &[u8]) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{write::GzEncoder, Compression};
+
+    #[test]
+    fn searches_response_text_across_pages_after_decompression() {
+        let bodies = CapturedBodies::default();
+        let generation = AtomicU64::new(0);
+        let suffix = "跨界 response.*READY";
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(&vec![b'a'; PAGE_BYTES - 4]).unwrap();
+        gzip.write_all(suffix.as_bytes()).unwrap();
+        let compressed = gzip.finish().unwrap();
+        for (id, section, bytes, headers) in [
+            (
+                1,
+                Section::Response,
+                compressed.as_slice(),
+                vec![("content-encoding".into(), "gzip".into())],
+            ),
+            (2, Section::Request, suffix.as_bytes(), vec![]),
+            (3, Section::Response, b"\0\xff response.*READY", vec![]),
+        ] {
+            assert!(bodies.insert(
+                id,
+                section,
+                0,
+                &generation,
+                store_prefix(bytes).unwrap(),
+                &headers,
+                true
+            ));
+        }
+
+        let ids = [1, 2, 3, 4];
+        assert_eq!(
+            bodies
+                .matching_responses(&ids, "跨界 RESPONSE.*ready")
+                .unwrap(),
+            [1]
+        );
+        assert_eq!(
+            bodies.matching_responses(&ids, "response.*ready").unwrap(),
+            [1]
+        );
+        assert!(bodies
+            .matching_responses(&ids, "response.ready")
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn byte_pages_preserve_utf8_boundaries_and_binary_bytes() {

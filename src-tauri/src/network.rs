@@ -213,6 +213,10 @@ impl Shared {
         self.bodies.page(id, section, offset)
     }
 
+    pub fn matching_response_bodies(&self, ids: &[u64], keyword: &str) -> Result<Vec<u64>, String> {
+        self.bodies.matching_responses(ids, keyword)
+    }
+
     pub fn capture_detail(&self, id: u64) -> Option<Arc<Capture>> {
         self.capture_history
             .lock()

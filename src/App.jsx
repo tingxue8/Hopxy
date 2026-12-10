@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import Traffic from './Traffic.jsx'
 import TrafficFilters from './TrafficFilters.jsx'
+import MenuSelect from './MenuSelect.jsx'
 import { bindTextSelection } from './textSelection.js'
 import { compileTrafficFilters } from './trafficFilters.js'
 import { CaptureNote } from './CaptureMenu.jsx'
@@ -39,6 +40,7 @@ import {
 } from './mock.js'
 
 const initialTrafficFilters = { protocol: 'All', format: 'All', statuses: [], rules: [], combine: 'all' }
+const trafficSearchScopes = [{ id: 'traffic', label: '流量' }, { id: 'response', label: '响应正文' }]
 
 const layoutChoices = [
   { id: 'focus', icon: SquareStack, label: '专注详情', title: '仅显示详情' },
@@ -184,6 +186,8 @@ export default function App() {
   const [clientNicknames, setClientNicknames] = useStored('client-nicknames', {})
   const [trafficFilters, setTrafficFilters] = useState(initialTrafficFilters)
   const [filterFocusRequested, setFilterFocusRequested] = useState(false)
+  const [searchScope, setSearchScope] = useState('traffic')
+  const searchingResponse = searchScope === 'response'
   const compiledFilters = useMemo(() => compileTrafficFilters(trafficFilters.rules, trafficFilters.combine), [trafficFilters.rules, trafficFilters.combine])
   const [query, setQuery] = useState('')
   const [proxy, setProxy] = useState(!isDesktop)
@@ -852,7 +856,8 @@ export default function App() {
       onColumns={() => setDesktopDialog('tool-columns')} onAppearance={() => setDesktopDialog('appearance')}
       onToolbar={isDesktop ? () => setDesktopDialog('tool-toolbar') : undefined} />}
     <div className="view-area">
-      {view === 'traffic' && <Traffic entries={entries} query={query} selection={selection} setSelection={setSelection}
+      {view === 'traffic' && <Traffic entries={entries} query={searchingResponse ? '' : query}
+        responseKeyword={searchingResponse ? query.trim() : ''} selection={selection} setSelection={setSelection}
         scope={trafficScope} setScope={setTrafficScope} onOpenSaved={() => setView('api')} savedCount={collections.length}
         nicknames={clientNicknames} onRename={renameClient}
         filters={trafficFilters} compiled={compiledFilters} layout={layout}
@@ -882,8 +887,10 @@ export default function App() {
     </div>
     <footer className="statusbar">
       <div className="traffic-search" role="search" aria-label="流量筛选">
-        <Search size={13} aria-hidden="true" />
-        <input ref={search} aria-label="按 URL、客户端、昵称或状态码筛选流量" placeholder="筛选流量…" value={query}
+        <MenuSelect label="搜索范围" value={searchScope} choices={trafficSearchScopes} icon={Search}
+          className="traffic-search-scope" onChange={(scope) => { setSearchScope(scope); setView('traffic'); search.current?.focus() }} />
+        <input ref={search} aria-label={searchingResponse ? '搜索响应正文关键字' : '按 URL、客户端、昵称或状态码筛选流量'}
+          placeholder={searchingResponse ? '搜索正文关键字…' : '筛选流量…'} value={query}
           onChange={(event) => { setQuery(event.target.value); setView('traffic') }}
           onKeyDown={(event) => { if (event.key === 'Escape') { setQuery(''); event.currentTarget.blur() } }} />
         {query ? <IconButton icon={X} label="清空筛选" size={13} onClick={() => { setQuery(''); search.current.focus() }} />

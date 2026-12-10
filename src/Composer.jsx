@@ -64,7 +64,6 @@ function VariableUrl({ value, onChange, onQuickImport, variables }) {
 
 function ComposerResponseJson({ capture, data, format, paged }) {
   const [loadFull, setLoadFull] = useState(false)
-  useEffect(() => setLoadFull(false), [capture?.id])
   const loaded = useStoredInspectorJson(capture, 'response', Boolean(loadFull && paged))
   if (paged && !data && !loadFull) return <div className="body-note">
     <button type="button" className="plain-button json-more" onClick={() => setLoadFull(true)}>解析完整 JSON 结构</button>
